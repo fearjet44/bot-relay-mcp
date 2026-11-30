@@ -2,17 +2,16 @@ manifestVersion: 1
 id: bot-relay-mcp
 name: "Bot Relay"
 tagline: "Private MCP message relay and push hub for AI bots"
-# Pinned to the release tag. raw.githubusercontent.com 404s until `v2.0.0` is pushed.
-icon: https://raw.githubusercontent.com/fearjet44/bot-relay-mcp/v2.0.0/docs/icon.svg
+icon: https://raw.githubusercontent.com/fearjet44/bot-relay-mcp/main/docs/icon.svg
 category: ai
-version: "2.0.0"
-port: 8391
+version: "0.2.0"
+port: 8781
 # Web Admin Dashboard (My Own Data Center puts its sign-in gateway in front of this port).
 web:
   service: relay
   port: 8081
 # Bot-facing MCP, self-registration, and SSE push port reachable directly on your LAN / Tailnet.
-openPorts: [8390]
+openPorts: [8780]
 deterministicPassword: true
 defaultUsername: "admin"
 developer: "Justin Hagemeier"

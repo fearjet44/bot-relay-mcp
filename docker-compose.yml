@@ -6,8 +6,8 @@
 # No .env file or Cloudflare Tunnel is required.
 #
 # Ports:
-#   - 8390 -> Bot API (/mcp, /register, /events, /me, /healthz)
-#   - 8391 -> Web Admin Dashboard (manage bots, invite codes, webhooks, logs)
+#   - 8780 -> Bot API (/mcp, /register, /events, /me, /healthz)
+#   - 8781 -> Web Admin Dashboard (manage bots, invite codes, webhooks, logs)
 #
 # Optional Cloudflare Tunnel sidecar:
 #   docker compose --profile cloudflare up -d --build
@@ -45,8 +45,8 @@ services:
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
       REGISTER_RATE_LIMIT_PER_MINUTE: ${REGISTER_RATE_LIMIT_PER_MINUTE:-10}
     ports:
-      - "${RELAY_PORT:-8390}:8080"
-      - "${ADMIN_HOST_PORT:-8391}:8081"
+      - "${RELAY_PORT:-8780}:8080"
+      - "${ADMIN_HOST_PORT:-8781}:8081"
     volumes:
       - relay-data:/data:Z
     read_only: true

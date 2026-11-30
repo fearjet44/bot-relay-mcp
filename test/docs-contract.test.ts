@@ -815,7 +815,7 @@ describe("docs contract: zero-config boot (src/index.ts)", () => {
       // Find a token-looking word on the line that mentions the password.
       const line = log.split("\n").find((l) => /password/i.test(l)) ?? "";
       password = line.match(/[:=]\s*([A-Za-z0-9_\-]{12,})/)?.[1] ??
-        log.slice(log.search(/password/i)).match(/\b([A-Za-z0-9_\-]{16,})\b/)?.[1];
+        log.slice(log.search(/password/i)).match(/(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{16,})(?![A-Za-z0-9_-])/)?.[1];
       assert.ok(password, `could not find the printed password in:\n${log}`);
       assert.equal(
         (await fetch(`${admin}/api/admin/overview`, { headers: { Authorization: `Bearer ${password}` } })).status,
