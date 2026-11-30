@@ -23,5 +23,5 @@ COPY --from=build /app/dist ./dist
 COPY package.json ./
 COPY scripts ./scripts
 USER node
-EXPOSE 8080
+EXPOSE 8080 8081
 CMD ["node", "--disable-warning=ExperimentalWarning", "dist/index.js"]

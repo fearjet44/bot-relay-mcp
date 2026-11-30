@@ -1,15 +1,20 @@
-# Deploying bot-relay on Omarchy Server
+# Deploying bot-relay (Standalone Compose & Optional Cloudflare Tunnel)
 
-The relay runs as a custom app: two containers under **rootless Podman** in one compose project.
+> **Using My Own Data Center (MODC) on a tailnet?** See **[docs/MODC.md](MODC.md)** instead.
+> The MODC app store install runs tailnet-only with no `cloudflared`, no `TUNNEL_TOKEN`,
+> and a gated setup/log UI behind MODC sign-in.
 
-- **`relay`**: the MCP server. It listens on `8080` on the compose network only and publishes
-  no host ports. It uses a read-only root filesystem, drops all capabilities and sets
-  `no-new-privileges`. Its only writable mount is the named volume `relay-data` at `/data`
-  (with `:Z` for SELinux).
-- **`cloudflared`**: the Cloudflare Tunnel connector (`tunnel run`). It makes outbound-only
-  connections to Cloudflare and forwards `https://relay.justinhagemeier.com` to `http://relay:8080`.
+This guide covers standalone **rootless Podman Compose** deployments and the optional
+`--profile public` Cloudflare Tunnel + Access sidecar (for cloud-hosted connectors that
+cannot join a tailnet):
 
-Nothing else is exposed. The host needs no inbound firewall rules.
+- **`relay`**: the MCP server. Listens on `8080` (published on host `8780` by default,
+  configurable via `MCP_BIND`). Uses a read-only root filesystem, drops all capabilities
+  and sets `no-new-privileges`. Its only writable mount is the named volume `relay-data`
+  at `/data` (with `:Z` for SELinux).
+- **`cloudflared`** *(optional, `profiles: ["public"]`)*: started only with
+  `podman compose --profile public up -d`. Makes outbound-only connections to Cloudflare
+  and forwards your public hostname to `http://relay:8080`.
 
 > **Hard limits on Omarchy**
 > - **Never restart `omarchyd` from within Omarchy.** Nothing in this guide requires it. Only

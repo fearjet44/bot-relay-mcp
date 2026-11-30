@@ -1,5 +1,6 @@
+import type { Server } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createApp } from "./app.ts";
+import { createApp, createWebApp } from "./app.ts";
 import { botIds, ConfigError, loadConfig } from "./config.ts";
 import { openDatabase } from "./db.ts";
 import { Notifier } from "./notify.ts";
@@ -22,19 +23,31 @@ function main(): void {
   const notifier = new Notifier(config.notify, store, { log: true });
   const app = createApp({ config, store, notifier, logRequests: true });
 
-  const server = app.listen(config.port, config.host, () => {
+  const servers: Server[] = [];
+
+  const mcpServer = app.listen(config.port, config.host, () => {
     console.log(
       `bot-relay listening on ${config.host}:${config.port} ` +
         `(db=${config.dbPath}, bots=${botIds(config).join(",")}, ` +
+        `tokens=${config.derivedTokens.size > 0 ? "derived" : "explicit"}, ` +
         `viewer=${config.viewerTokenHash ? "on" : "off"}, ` +
         `notify=${[...config.notify.keys()].join(",") || "off"}` +
         `${config.publicHostname ? `, public=https://${config.publicHostname}/mcp` : ""})`,
     );
   });
+  servers.push(mcpServer);
+
+  if (config.webPort !== undefined) {
+    const webApp = createWebApp({ config, store, logRequests: true });
+    const webServer = webApp.listen(config.webPort, config.host, () => {
+      console.log(`bot-relay web UI listening on ${config.host}:${config.webPort}`);
+    });
+    servers.push(webServer);
+  }
 
   const shutdown = (signal: string) => {
     console.log(`${signal} received, shutting down`);
-    server.close(() => {
+    void Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve())))).then(() => {
       void Promise.race([notifier.drain(), sleep(8_000, undefined, { ref: false })]).finally(() => {
         db.close();
         process.exit(0);

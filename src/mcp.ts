@@ -6,7 +6,7 @@ import type { RateLimiter } from "./ratelimit.ts";
 import { MAX_ACK_IDS, MAX_READ_LIMIT, RelayError, type RelayStore } from "./store.ts";
 
 export const SERVER_NAME = "bot-relay";
-export const SERVER_VERSION = "1.0.0";
+export const SERVER_VERSION = "0.2.0";
 
 interface ToolContext {
   botId: string;

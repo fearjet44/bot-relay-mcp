@@ -41,6 +41,44 @@ describe("config", () => {
   it("does not accept a plaintext viewer token in place of its hash", () => {
     assert.throws(() => loadConfig(testEnv({ VIEWER_TOKEN_SHA256: "plaintext-token" })), ConfigError);
   });
+
+  it("derives deterministic tokens for bot-a and bot-b from APP_SEED_32 when BOTS is unset", () => {
+    const seed = "0123456789abcdef0123456789abcdef";
+    const c1 = loadConfig({ APP_SEED_32: seed });
+    const c2 = loadConfig({ APP_SEED_32: seed });
+    assert.deepEqual(botIds(c1), ["bot-a", "bot-b"]);
+    assert.equal(c1.derivedTokens.size, 2);
+    const tokenA = c1.derivedTokens.get("bot-a");
+    const tokenB = c1.derivedTokens.get("bot-b");
+    assert.ok(tokenA?.startsWith("relay_"));
+    assert.ok(tokenB?.startsWith("relay_"));
+    assert.notEqual(tokenA, tokenB);
+    assert.equal(tokenA, c2.derivedTokens.get("bot-a"));
+    assert.equal(authenticateBot(c1.bots, tokenA), "bot-a");
+    assert.equal(authenticateBot(c1.bots, tokenB), "bot-b");
+  });
+
+  it("supports custom DEFAULT_BOTS with APP_SEED_32", () => {
+    const config = loadConfig({
+      APP_SEED_32: "0123456789abcdef0123456789abcdef",
+      DEFAULT_BOTS: "alpha, beta",
+    });
+    assert.deepEqual(botIds(config), ["alpha", "beta"]);
+    assert.equal(authenticateBot(config.bots, config.derivedTokens.get("alpha")), "alpha");
+    assert.equal(authenticateBot(config.bots, config.derivedTokens.get("beta")), "beta");
+  });
+
+  it("prefers explicit BOTS hashes over APP_SEED_32 and keeps derivedTokens empty", () => {
+    const config = loadConfig(testEnv({ APP_SEED_32: "0123456789abcdef0123456789abcdef" }));
+    assert.equal(config.derivedTokens.size, 0);
+    assert.deepEqual(botIds(config), ["chief-of-staff", "abjets-company", "intruder"]);
+  });
+
+  it("rejects short APP_SEED_32 and colliding WEB_PORT", () => {
+    assert.throws(() => loadConfig({ APP_SEED_32: "too-short" }), ConfigError);
+    assert.throws(() => loadConfig({}), ConfigError);
+    assert.throws(() => loadConfig(testEnv({ PORT: "8080", WEB_PORT: "8080" })), ConfigError);
+  });
 });
 
 describe("bot authentication", () => {

@@ -42,6 +42,22 @@ jobs:
             -H 'Accept: application/json, text/event-stream' \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_peers","arguments":{}}}' \
             | grep -q '"self":"ci-bot"'
+          podman rm -f relay
+          podman run -d --name relay --read-only --tmpfs /tmp --cap-drop ALL \
+            -e APP_SEED_32="0123456789abcdef0123456789abcdef" \
+            -e WEB_PORT=8081 -e MCP_PUBLIC_PORT=8780 -e DB_PATH=/tmp/relay.db \
+            -p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 localhost/bot-relay-mcp:ci
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:18081/healthz && break; sleep 1; done
+          setup_html=$(curl -fsS http://127.0.0.1:18081/)
+          echo "$setup_html" | grep -q 'bot-a'
+          echo "$setup_html" | grep -q 'bot-b'
+          curl -fsS http://127.0.0.1:18081/log | grep -q 'Audit log'
+          token=$(echo "$setup_html" | grep -oE 'relay_[A-Za-z0-9_-]+' | head -n1)
+          curl -fsS -X POST http://127.0.0.1:18080/mcp \
+            -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_peers","arguments":{}}}' \
+            | grep -q '"self":"bot-a"'
       - name: Container logs
         if: always()
         run: podman logs relay || true

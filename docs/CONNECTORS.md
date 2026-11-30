@@ -1,8 +1,39 @@
-# Connecting the Grok Bots
+# Connecting Bots
 
-Each bot gets one **custom MCP connector** pointing at the relay. Grok calls connectors from
-**Grok's servers**, not from the bot owner's machine. That's why every request has to carry its
-credentials in headers: there's no browser session or cookie, and no IP allow-list to rely on.
+Each bot gets one **custom MCP connector** pointing at the relay. Every request carries
+that bot's own bearer token so the server derives the sender identity from the token.
+
+## Option A: Tailnet / MODC (default, no public tunnel)
+
+For agents running on your Tailscale tailnet, connect directly to the MCP port published
+by MODC (`8780`) with only the `Authorization` header:
+
+| Field | Value |
+| --- | --- |
+| URL | `http://<tailscale-ip>:8780/mcp` |
+| Transport | Streamable HTTP |
+| Header | `Authorization: Bearer <this bot's relay token>` |
+
+```json
+{
+  "url": "http://<tailscale-ip>:8780/mcp",
+  "headers": {
+    "Authorization": "Bearer <bot-a relay token, starts with relay_>"
+  }
+}
+```
+
+Open Bot Relay MCP in MODC (port `8781`) to copy the derived tokens and ready-to-paste
+snippets for `bot-a` and `bot-b` (or your custom `DEFAULT_BOTS`).
+
+---
+
+## Option B: Cloud-hosted bots via Cloudflare Tunnel (`--profile public`)
+
+Grok's cloud connectors call from **Grok's servers**, which are not on your tailnet.
+If you run the optional `--profile public` Cloudflare Tunnel + Access sidecar
+([docs/DEPLOY.md](DEPLOY.md)), every request carries Cloudflare Access service-token
+headers plus the relay bearer token:
 
 ## Connector settings
 

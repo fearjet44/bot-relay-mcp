@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { createApp } from "../src/app.ts";
+import { createApp, createWebApp } from "../src/app.ts";
 import { sha256 } from "../src/auth.ts";
 import { botIds, loadConfig, type Config } from "../src/config.ts";
 import { openDatabase } from "../src/db.ts";
@@ -60,6 +60,7 @@ export function makeHarness(envOverrides: Record<string, string> = {}): Harness 
 
 export interface ServerHarness extends Harness {
   baseUrl: string;
+  webUrl: string;
   close(): Promise<void>;
 }
 
@@ -74,16 +75,26 @@ export async function startServer(
     limiter: new RateLimiter(h.config.rateLimitPerMinute),
     notifier: makeNotifier?.(h),
   });
+  const webApp = createWebApp({ config: h.config, store: h.store });
   const server = await new Promise<import("node:http").Server>((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
+  const webServer = await new Promise<import("node:http").Server>((resolve) => {
+    const s = webApp.listen(0, "127.0.0.1", () => resolve(s));
+  });
   const { port } = server.address() as AddressInfo;
+  const { port: webPort } = webServer.address() as AddressInfo;
   return {
     ...h,
     baseUrl: `http://127.0.0.1:${port}`,
+    webUrl: `http://127.0.0.1:${webPort}`,
     async close() {
       server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      webServer.closeAllConnections();
+      await Promise.all([
+        new Promise<void>((resolve) => server.close(() => resolve())),
+        new Promise<void>((resolve) => webServer.close(() => resolve())),
+      ]);
       h.cleanup();
     },
   };

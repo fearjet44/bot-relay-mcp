@@ -1,12 +1,12 @@
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { authenticateBot, extractBotToken, extractViewerToken, tokenMatchesHash } from "./auth.ts";
-import type { Config } from "./config.ts";
-import { buildMcpServer } from "./mcp.ts";
+import { botIds, type Config } from "./config.ts";
+import { buildMcpServer, SERVER_VERSION } from "./mcp.ts";
 import type { Notifier } from "./notify.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import type { RelayStore } from "./store.ts";
-import { renderLogPage } from "./viewer.ts";
+import { renderLogPage, renderSetupPage } from "./viewer.ts";
 
 export interface AppDeps {
   config: Config;
@@ -126,6 +126,101 @@ export function createApp(deps: AppDeps): express.Express {
     if (status === 400) return jsonRpcError(res, 400, -32700, "Parse error");
     console.error("unhandled error:", err instanceof Error ? err.message : err);
     jsonRpcError(res, 500, -32603, "Internal error");
+  });
+
+  return app;
+}
+
+function parseRequestHost(hostHeader: string | undefined): string | undefined {
+  if (!hostHeader) return undefined;
+  const trimmed = hostHeader.trim();
+  if (!trimmed) return undefined;
+  // IPv6 bracketed host like [::1]:8781
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    return end > 0 ? trimmed.slice(0, end + 1) : undefined;
+  }
+  const colon = trimmed.indexOf(":");
+  return colon > 0 ? trimmed.slice(0, colon) : trimmed;
+}
+
+/**
+ * Second HTTP listener (container :8081) intended to sit behind MODC's sign-in
+ * gateway. Serves the setup page (`/`) and read-only log (`/log`), without
+ * mounting `/mcp`.
+ */
+export function createWebApp(deps: Pick<AppDeps, "config" | "store" | "logRequests">): express.Express {
+  const { config, store } = deps;
+  const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", false);
+
+  if (deps.logRequests) {
+    app.use((req, res, next) => {
+      const started = Date.now();
+      res.on("finish", () => {
+        console.log(`web ${req.method} ${req.path} ${res.statusCode} ${Date.now() - started}ms`);
+      });
+      next();
+    });
+  }
+
+  app.get("/healthz", (_req, res) => {
+    let ok = false;
+    try {
+      ok = store.ping();
+    } catch {
+      ok = false;
+    }
+    res.set("Cache-Control", "no-store");
+    res.status(ok ? 200 : 503).json({ status: ok ? "ok" : "unavailable" });
+  });
+
+  const webHeaders = {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+  };
+
+  app.get("/", (req, res) => {
+    store.audit(null, "GET /", [], "ok");
+    const ids = botIds(config);
+    const bots = ids.map((id) => ({
+      id,
+      derivedToken: config.derivedTokens.get(id),
+    }));
+    res.set(webHeaders);
+    res.type("text/html").send(
+      renderSetupPage({
+        version: SERVER_VERSION,
+        mcpPort: config.mcpPublicPort ?? config.port,
+        requestHost: parseRequestHost(req.headers.host),
+        bots,
+        usingDerivedTokens: config.derivedTokens.size > 0,
+      }),
+    );
+  });
+
+  app.get("/log", (req, res) => {
+    const requested = Number(req.query.limit ?? 100);
+    const limit = Number.isInteger(requested) ? Math.max(1, Math.min(500, requested)) : 100;
+    store.audit(null, "GET /log", [], "ok");
+    res.set(webHeaders);
+    res.type("text/html").send(
+      renderLogPage({
+        hostname: config.publicHostname,
+        messages: store.recentMessages(limit),
+        audit: store.recentAudit(limit),
+        generatedAt: new Date().toISOString(),
+        showNav: true,
+        version: SERVER_VERSION,
+      }),
+    );
+  });
+
+  app.use((_req, res) => {
+    res.status(404).type("text/plain").send("Not found");
   });
 
   return app;

@@ -1,13 +1,16 @@
-# Works with rootless Podman (`podman compose up -d` / `podman-compose up -d`).
-# No published ports: the relay is reachable only on the compose network, and
-# cloudflared carries public traffic to http://relay:8080.
+# Works with rootless Podman (`podman compose up -d` / `podman-compose up -d`)
+# or Docker Compose.
+#
+# Default (tailnet / local): starts only `relay` with MCP on host port 8780.
+# Public Cloudflare Tunnel (optional): run with `--profile public` to also
+# start the `cloudflared` sidecar (requires TUNNEL_TOKEN in .env).
 name: bot-relay
 
 services:
   relay:
     build:
       context: .
-    image: localhost/bot-relay-mcp:latest
+    image: ${RELAY_IMAGE:-ghcr.io/fearjet44/bot-relay-mcp:0.2.0}
     restart: unless-stopped
     # NOTIFY_URL_<BOT>/NOTIFY_KEY_<BOT> arrive via env_file so podman-compose never
     # prints the keys. `environment:` overrides env_file, which keeps TUNNEL_TOKEN
@@ -16,16 +19,23 @@ services:
       - .env
     environment:
       TUNNEL_TOKEN: ""
-      BOTS: ${BOTS:?BOTS must be set in .env}
+      BOTS: ${BOTS:-}
+      APP_SEED_32: ${APP_SEED_32:-}
+      DEFAULT_BOTS: ${DEFAULT_BOTS:-bot-a,bot-b}
+      WEB_PORT: ${WEB_PORT:-}
+      MCP_PUBLIC_PORT: ${MCP_PUBLIC_PORT:-8780}
       VIEWER_TOKEN_SHA256: ${VIEWER_TOKEN_SHA256:-}
-      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:-relay.justinhagemeier.com}
+      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:-}
       MAX_BODY_BYTES: ${MAX_BODY_BYTES:-32768}
       MAX_SUBJECT_CHARS: ${MAX_SUBJECT_CHARS:-200}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
     volumes:
       - relay-data:/data:Z
+    ports:
+      - "${MCP_BIND:-8780}:8080"
     expose:
       - "8080"
+      - "8081"
     read_only: true
     tmpfs:
       - /tmp
@@ -41,9 +51,10 @@ services:
       retries: 3
       start_period: 10s
 
-  # Remove this service if cloudflared is managed outside this stack (e.g. by
-  # Omarchy); then point that tunnel's public hostname at the relay container.
+  # Optional public tunnel profile (`podman compose --profile public up -d`).
+  # Not started by default; tailnet deployments do not need cloudflared.
   cloudflared:
+    profiles: ["public"]
     image: ${CLOUDFLARED_IMAGE:-docker.io/cloudflare/cloudflared:latest}
     restart: unless-stopped
     command: ["tunnel", "--no-autoupdate", "run"]

@@ -1,0 +1,35 @@
+services:
+  relay:
+    image: ghcr.io/fearjet44/bot-relay-mcp:0.2.0
+    restart: unless-stopped
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      WEB_PORT: "8081"
+      MCP_PUBLIC_PORT: "8780"
+      DB_PATH: /data/relay.db
+      APP_SEED_32: "${APP_SEED_32:?set APP_SEED_32}"
+      DEFAULT_BOTS: "${DEFAULT_BOTS:-bot-a,bot-b}"
+      BOTS: "${BOTS:-}"
+      PUBLIC_HOSTNAME: "${PUBLIC_HOSTNAME:-}"
+      MAX_BODY_BYTES: "${MAX_BODY_BYTES:-32768}"
+      MAX_SUBJECT_CHARS: "${MAX_SUBJECT_CHARS:-200}"
+      RATE_LIMIT_PER_MINUTE: "${RATE_LIMIT_PER_MINUTE:-120}"
+    volumes:
+      - ${APP_DATA_DIR:-.}/data:/data
+    ports:
+      - "8780:8080"
+      - "8781:8081"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+    healthcheck:
+      test: ["CMD-SHELL", "node scripts/healthcheck.mjs"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

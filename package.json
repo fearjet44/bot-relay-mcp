@@ -1,8 +1,8 @@
 {
   "name": "bot-relay-mcp",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Bot-to-bot relay MCP server (Streamable HTTP) for Grok Bots; SQLite log, audit, Podman compose + Cloudflare Tunnel",
+  "description": "Private bot-to-bot relay MCP server (Streamable HTTP) with SQLite audit log, tailnet + MODC packaging, and optional Cloudflare Tunnel profile",
   "type": "module",
   "license": "UNLICENSED",
   "engines": {

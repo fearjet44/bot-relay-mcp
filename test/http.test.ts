@@ -45,11 +45,12 @@ describe("HTTP surface", () => {
     }
   });
 
-  it("POST /mcp accepts a valid bearer token", async () => {
+  it("POST /mcp accepts a valid bearer token and reports serverInfo 0.2.0", async () => {
     const res = await rpc(s.baseUrl, bearer("chief-of-staff"), INIT);
     assert.equal(res.status, 200);
-    const body = (await res.json()) as { result: { serverInfo: { name: string } } };
+    const body = (await res.json()) as { result: { serverInfo: { name: string; version: string } } };
     assert.equal(body.result.serverInfo.name, "bot-relay");
+    assert.equal(body.result.serverInfo.version, "0.2.0");
   });
 
   it("POST /mcp accepts X-Relay-Token even when Authorization carries something else", async () => {
@@ -127,6 +128,62 @@ describe("HTTP surface with the viewer disabled", () => {
     try {
       const res = await fetch(`${s.baseUrl}/log`, { headers: { Authorization: `Bearer ${VIEWER_TOKEN}` } });
       assert.equal(res.status, 404);
+    } finally {
+      await s.close();
+    }
+  });
+});
+
+describe("Gated web UI listener (:8081)", () => {
+  it("serves setup page with derived tokens when BOTS is unset and authenticates them on /mcp", async () => {
+    const s = await startServer({
+      BOTS: "",
+      APP_SEED_32: "0123456789abcdef0123456789abcdef",
+      MCP_PUBLIC_PORT: "8780",
+      VIEWER_TOKEN_SHA256: "",
+    });
+    try {
+      const health = await fetch(`${s.webUrl}/healthz`);
+      assert.equal(health.status, 200);
+
+      const setupRes = await fetch(`${s.webUrl}/`);
+      assert.equal(setupRes.status, 200);
+      assert.equal(setupRes.headers.get("x-frame-options"), null);
+      const html = await setupRes.text();
+      assert.ok(html.includes("bot-a"));
+      assert.ok(html.includes("bot-b"));
+      assert.ok(html.includes(":8780/mcp"));
+      const tokenA = s.config.derivedTokens.get("bot-a")!;
+      assert.ok(html.includes(tokenA));
+
+      // Derived token works on the MCP listener
+      const mcpRes = await rpc(s.baseUrl, { Authorization: `Bearer ${tokenA}` }, INIT);
+      assert.equal(mcpRes.status, 200);
+
+      // /mcp is NOT mounted on the web UI listener
+      const wrongPort = await rpc(s.webUrl, { Authorization: `Bearer ${tokenA}` }, INIT);
+      assert.equal(wrongPort.status, 404);
+
+      // /log works on the gated web UI listener even when VIEWER_TOKEN_SHA256 is unset
+      const logRes = await fetch(`${s.webUrl}/log`);
+      assert.equal(logRes.status, 200);
+      const logHtml = await logRes.text();
+      assert.ok(logHtml.includes("Audit log"));
+      assert.ok(logHtml.includes('href="/"'));
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("does not display plaintext tokens on setup page when explicit BOTS hashes are set", async () => {
+    const s = await startServer({ MCP_PUBLIC_PORT: "8780" });
+    try {
+      const setupRes = await fetch(`${s.webUrl}/`);
+      assert.equal(setupRes.status, 200);
+      const html = await setupRes.text();
+      assert.ok(html.includes("chief-of-staff"));
+      assert.ok(html.includes("Explicit <code>BOTS</code> hashes"));
+      assert.ok(!html.includes(TOKENS["chief-of-staff"]));
     } finally {
       await s.close();
     }

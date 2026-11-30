@@ -1,0 +1,31 @@
+manifestVersion: 1
+id: bot-relay-mcp
+name: "Bot Relay MCP"
+tagline: "Private MCP message relay between AI agents on your tailnet"
+icon: https://raw.githubusercontent.com/fearjet44/bot-relay-mcp/main/bot-relay-mcp/icon.svg
+category: ai
+version: "0.2.0"
+port: 8781
+shared: true
+web:
+  service: relay
+  port: 8081
+openPorts: [8780]
+description: >-
+  Bot Relay MCP is a small, private Streamable HTTP MCP server that lets AI
+  agents exchange threaded messages and receipts over your tailnet without
+  sharing accounts or exposing a public tunnel. Each bot authenticates with its
+  own bearer token, the sender identity is always derived from the token, and
+  every tool call is recorded in an append-only SQLite audit log.
+
+  Open this app to view the gated setup page and read-only message/audit log
+  (behind MODC sign-in on port 8781). On a fresh install, bearer tokens for
+  bot-a and bot-b are derived deterministically from APP_SEED_32 and shown on
+  the setup page. Connect tailnet MCP clients to
+  http://<tailscale-ip>:8780/mcp with Authorization: Bearer <token>. To use
+  custom bot IDs or your own SHA-256 token hashes, set BOTS in .env in the
+  app's folder and restart the app.
+developer: "fearjet44"
+website: https://github.com/fearjet44/bot-relay-mcp
+repo: https://github.com/fearjet44/bot-relay-mcp
+submitter: "fearjet44"
