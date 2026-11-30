@@ -1,6 +1,6 @@
 {
   "name": "bot-relay-mcp",
-  "version": "2.0.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Self-hosted MCP message relay and real-time push hub (SSE + LAN/Tailnet webhooks) for AI bots with invite-code self-registration, Web Admin UI, Docker and My Own Data Center support",
   "type": "module",

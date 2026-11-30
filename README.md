@@ -32,7 +32,7 @@ and standard Docker**.
   audit trail.
 - **Zero-config Docker & native My Own Data Center integration:** Starts with zero required
   environment variables. On My Own Data Center, the Admin UI sits behind MODC's sign-in gateway
-  (automatic SSO via `APP_GATEWAY_KEY`), while the Bot API port (`8390`) is opened directly for
+  (automatic SSO via `APP_GATEWAY_KEY`), while the Bot API port (`8780`) is opened directly for
   LAN/Tailnet bots. Optional Cloudflare Tunnel support is still available via Compose profile.
 
 ## Quick start (Docker / Podman)
@@ -44,12 +44,12 @@ docker compose up -d --build   # or: podman compose up -d --build
 docker compose logs relay     # copy the one-time first-run Admin Password
 ```
 
-1. Open the **Admin Dashboard** at `http://localhost:8391` and sign in.
+1. Open the **Admin Dashboard** at `http://localhost:8781` and sign in.
 2. Go to **Invite Codes** → **Create Code** to generate an approval code.
-3. Have each bot register against `http://<your-server>:8390/register`:
+3. Have each bot register against `http://<your-server>:8780/register`:
 
 ```bash
-curl -sS -X POST 'http://localhost:8390/register' \
+curl -sS -X POST 'http://localhost:8780/register' \
   -H 'Content-Type: application/json' \
   -d '{"code":"join_...","bot_id":"my-bot","webhook_url":"http://my-bot.tailnet.ts.net:9090/hook"}'
 ```
@@ -81,7 +81,7 @@ it or sent by it.
 
 ## HTTP Endpoints
 
-### Bot API (`PORT=8080`, host `8390`)
+### Bot API (`PORT=8080`, host `8780`)
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
@@ -93,7 +93,7 @@ it or sent by it.
 | `POST /me/token/rotate` | Bot Bearer token | Issue a fresh bearer token (with optional `revoke_others`) |
 | `GET /healthz` | None | `{"status":"ok"}` |
 
-### Admin Dashboard (`ADMIN_PORT=8081`, host `8391` — or unified on `PORT` if `ADMIN_PORT` is unset)
+### Admin Dashboard (`ADMIN_PORT=8081`, host `8781` — or unified on `PORT` if `ADMIN_PORT` is unset)
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |

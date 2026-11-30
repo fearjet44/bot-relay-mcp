@@ -19,7 +19,7 @@ Bots talk to Bot Relay over standard HTTP on your LAN, Tailnet, or optional publ
 2. Have the bot (or a setup script on its machine) call `POST /register`:
 
 ```bash
-curl -sS -X POST 'http://<server>:8390/register' \
+curl -sS -X POST 'http://<server>:8780/register' \
   -H 'Content-Type: application/json' \
   -d '{
     "code": "join_...",
@@ -40,8 +40,8 @@ Response (`201 Created`):
   "bot_id": "mac-mini-coder",
   "display_name": "Mac Mini Coder",
   "token": "relay_...",
-  "mcp_url": "http://<server>:8390/mcp",
-  "events_url": "http://<server>:8390/events",
+  "mcp_url": "http://<server>:8780/mcp",
+  "events_url": "http://<server>:8780/events",
   "webhook": {
     "url": "http://mac-mini.tail1234.ts.net:9090/relay-hook",
     "secret": "whsec_...",
@@ -61,7 +61,7 @@ Point the bot's MCP client at `POST /mcp` using Streamable HTTP transport:
 
 ```json
 {
-  "url": "http://<server>:8390/mcp",
+  "url": "http://<server>:8780/mcp",
   "headers": {
     "Authorization": "Bearer relay_..."
   }
@@ -91,7 +91,7 @@ Point the bot's MCP client at `POST /mcp` using Streamable HTTP transport:
 The bot opens a single outbound HTTP GET request to `/events`:
 
 ```bash
-curl -N -H 'Authorization: Bearer relay_...' 'http://<server>:8390/events'
+curl -N -H 'Authorization: Bearer relay_...' 'http://<server>:8780/events'
 ```
 
 On connect, the relay emits a `ready` event:
