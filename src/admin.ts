@@ -47,9 +47,11 @@ export function resolvePublicBaseUrl(
 export function relayErrorStatus(code: string): number {
   switch (code) {
     case "invalid_invite_code":
+    case "invalid_recovery_code":
       return 401;
     case "invite_expired":
     case "invite_exhausted":
+    case "recovery_code_used":
       return 403;
     case "unknown_bot":
     case "invite_not_found":
@@ -269,6 +271,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
           mcp_url: `${base}/mcp`,
           events_url: `${base}/events`,
           register_url: `${base}/register`,
+          recover_url: `${base}/recover`,
           split_port: config.adminPort !== undefined,
           auth_method: res.locals.adminAuthMethod,
         },
@@ -308,6 +311,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
           mcp_url: `${base}/mcp`,
           events_url: `${base}/events`,
           register_url: `${base}/register`,
+          recover_url: `${base}/recover`,
         });
       } catch (err) {
         if (err instanceof RelayError) {
@@ -387,9 +391,69 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
     handleAdmin((req, res) => {
       const botId = String(req.params.id ?? "");
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const revokeOthers = body.revoke_others !== false;
-      const rotated = store.rotateBotToken(botId, { revokeOthers, label: "admin-rotated" });
+      if (
+        body.overlap_seconds !== undefined &&
+        (typeof body.overlap_seconds !== "number" || !Number.isInteger(body.overlap_seconds))
+      ) {
+        res.status(400).json({ error: "invalid_overlap", message: "overlap_seconds must be an integer" });
+        return;
+      }
+      const overlapSeconds = typeof body.overlap_seconds === "number" ? body.overlap_seconds : undefined;
+      const revokeOthers =
+        typeof overlapSeconds === "number" && overlapSeconds > 0 && body.revoke_others === undefined
+          ? false
+          : body.revoke_others !== false;
+      const rotated = store.rotateBotToken(botId, {
+        revokeOthers,
+        overlapSeconds,
+        label: "admin-rotated",
+      });
       res.json(rotated);
+    }),
+  );
+
+  router.get(
+    "/api/admin/bots/:id/recovery-codes",
+    requireAdminApi,
+    handleAdmin((req, res) => {
+      const botId = String(req.params.id ?? "");
+      res.json(store.listRecoveryCodes(botId));
+    }),
+  );
+
+  router.post(
+    "/api/admin/bots/:id/recovery-codes",
+    requireAdminApi,
+    jsonBody,
+    handleAdmin((req, res) => {
+      const botId = String(req.params.id ?? "");
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.count !== undefined && typeof body.count !== "number") {
+        res.status(400).json({ error: "invalid_count", message: "count must be an integer between 1 and 20" });
+        return;
+      }
+      const generated = store.generateRecoveryCodes(botId, {
+        count: typeof body.count === "number" ? body.count : undefined,
+        replaceExisting: body.replace_existing !== false,
+      });
+      const base = resolvePublicBaseUrl(config, req, store);
+      const samplePayload = JSON.stringify({ code: generated.codes[0] ?? "rec_...", bot_id: botId });
+      const curlExample = `curl -sS -X POST '${base}/recover' \\\n  -H 'Content-Type: application/json' \\\n  -d '${samplePayload}'`;
+      res.status(201).json({
+        ...generated,
+        recover_url: `${base}/recover`,
+        curl_example: curlExample,
+      });
+    }),
+  );
+
+  router.delete(
+    "/api/admin/bots/:id/recovery-codes",
+    requireAdminApi,
+    handleAdmin((req, res) => {
+      const botId = String(req.params.id ?? "");
+      const result = store.revokeRecoveryCodes(botId);
+      res.json({ ok: true, bot_id: botId, ...result });
     }),
   );
 

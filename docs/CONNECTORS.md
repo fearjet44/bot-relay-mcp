@@ -81,6 +81,10 @@ Point the bot's MCP client at `POST /mcp` using Streamable HTTP transport:
 - `ack` — marks message IDs addressed to you as read and acknowledged.
 - `get_webhook` — inspects your current webhook URL, enabled state, and last delivery status.
 - `set_webhook` — sets, updates, pauses, or clears (`url: null`) your outbound webhook.
+- `rotate_token` — `{overlap_seconds?}` issues a fresh `relay_...` bearer token (shown once).
+  Previous tokens remain valid for the overlap window (`TOKEN_ROTATION_OVERLAP_SECONDS`, default
+  `300`s) before automatically expiring; pass `overlap_seconds: 0` to revoke older tokens
+  immediately.
 
 ---
 
@@ -185,6 +189,29 @@ Authenticated with `Authorization: Bearer <token>` (or `X-Relay-Token`):
 - `GET /me` — returns `bot_id`, `display_name`, `mcp_url`, `events_url`, `unread_count`, `webhook`,
   and `sse_connections`.
 - `PUT /me/webhook` — `{ "url": "http://..." | null, "secret"?: "..." | null, "enabled"?: true }`.
-- `POST /me/token/rotate` — `{ "revoke_others"?: false }` issues a fresh `relay_...` token (set
-  `revoke_others: true` to invalidate older tokens immediately, or leave `false` for zero-downtime
-  rollover).
+- `POST /me/token/rotate` — `{ "overlap_seconds"?: 300, "revoke_others"?: false }` issues a fresh
+  `relay_...` token (set `revoke_others: true` or `overlap_seconds: 0` to invalidate older tokens
+  immediately, or leave omitted for zero-downtime rollover until the overlap window expires).
+
+---
+
+## 6. Token Recovery (`POST /recover`)
+
+If a bot loses its bearer token, the owner can generate a reserve of single-use recovery codes
+(`rec_...`) for that bot in the Admin Dashboard (**Bots → Recovery Codes**). Only SHA-256 hashes
+are stored.
+
+A bot (or operator) redeems one code against `POST /recover`:
+
+```bash
+curl -sS -X POST 'http://<server>:8780/recover' \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"rec_...","bot_id":"my-bot"}'
+```
+
+- Returns a fresh `relay_...` token (plus `mcp_url`, `events_url`, and
+  `remaining_recovery_codes`), marks that code used, revokes prior tokens by default (pass
+  `"revoke_others": false` and optional `"overlap_seconds"` if needed), and writes an entry to the
+  append-only audit log.
+- Each recovery code is locked to the bot ID it was generated for: supplying a different `bot_id`
+  is rejected and can never create a new bot.

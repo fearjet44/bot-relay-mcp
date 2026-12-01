@@ -45,15 +45,17 @@ export interface Harness {
   cleanup(): void;
 }
 
-export function makeHarness(envOverrides: Record<string, string> = {}): Harness {
+export function makeHarness(envOverrides: Record<string, string> = {}, opts?: { now?: () => Date }): Harness {
   const dir = mkdtempSync(join(tmpdir(), "bot-relay-test-"));
   const config = loadConfig(testEnv({ DB_PATH: join(dir, "relay.db"), ...envOverrides }));
   const encryptionKey = loadOrCreateEncryptionKey({ envKey: config.encryptionKey, dbPath: config.dbPath });
   const db = openDatabase(config.dbPath);
   const store = new RelayStore(db, config.bots, config, {
+    now: opts?.now,
     encryptionKey,
     webhookPolicy: config.webhookPolicy,
     envNotify: config.notify,
+    tokenOverlapSeconds: config.tokenOverlapSeconds,
   });
   return {
     dir,
@@ -77,12 +79,15 @@ export interface ServerHarness extends Harness {
 
 export async function startServer(
   envOverrides: Record<string, string> = {},
-  makeNotifier?: (h: Harness) => Notifier,
+  makeNotifierOrOpts?:
+    | ((h: Harness) => Notifier)
+    | { makeNotifier?: (h: Harness) => Notifier; now?: () => Date },
 ): Promise<ServerHarness> {
-  const h = makeHarness(envOverrides);
+  const opts = typeof makeNotifierOrOpts === "function" ? { makeNotifier: makeNotifierOrOpts } : makeNotifierOrOpts;
+  const h = makeHarness(envOverrides, { now: opts?.now });
   const events = new EventHub(h.store, { heartbeatMs: 60_000 });
   const notifier =
-    makeNotifier?.(h) ??
+    opts?.makeNotifier?.(h) ??
     new Notifier((id) => h.store.getWebhookTarget(id), h.store, {
       timeoutMs: 300,
       retryDelaysMs: [20, 50],
@@ -123,8 +128,11 @@ export interface SplitServerHarness extends Harness {
   close(): Promise<void>;
 }
 
-export async function startSplitServer(envOverrides: Record<string, string> = {}): Promise<SplitServerHarness> {
-  const h = makeHarness({ ADMIN_PORT: "8081", ...envOverrides });
+export async function startSplitServer(
+  envOverrides: Record<string, string> = {},
+  opts?: { now?: () => Date },
+): Promise<SplitServerHarness> {
+  const h = makeHarness({ ADMIN_PORT: "8081", ...envOverrides }, opts);
   const events = new EventHub(h.store, { heartbeatMs: 60_000 });
   const notifier = new Notifier((id) => h.store.getWebhookTarget(id), h.store, {
     timeoutMs: 300,

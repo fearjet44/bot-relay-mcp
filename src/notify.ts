@@ -69,6 +69,10 @@ export class Notifier {
       return;
     }
     if (!target) return;
+    if (this.coalesceMs <= 0) {
+      this.enqueueDelivery(event.to, [event]);
+      return;
+    }
     const batch = this.pending.get(event.to);
     if (batch) {
       batch.events.push(event);
@@ -106,15 +110,19 @@ export class Notifier {
     await Promise.all(this.inflight);
   }
 
+  private enqueueDelivery(to: string, events: MessageEvent[]): void {
+    const delivery = this.deliver(to, events)
+      .catch((err: unknown) => console.error(`notify ${to}: ${err instanceof Error ? err.message : "error"}`))
+      .finally(() => this.inflight.delete(delivery));
+    this.inflight.add(delivery);
+  }
+
   private flush(to: string): void {
     const batch = this.pending.get(to);
     if (!batch) return;
     this.pending.delete(to);
     clearTimeout(batch.timer);
-    const delivery = this.deliver(to, batch.events)
-      .catch((err: unknown) => console.error(`notify ${to}: ${err instanceof Error ? err.message : "error"}`))
-      .finally(() => this.inflight.delete(delivery));
-    this.inflight.add(delivery);
+    this.enqueueDelivery(to, batch.events);
   }
 
   private async deliver(to: string, events: MessageEvent[]): Promise<void> {
