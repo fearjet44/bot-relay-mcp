@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { generateInviteCode, generateToken, sha256 } from "./auth.ts";
-import type { BotEntry, NotifyTarget } from "./config.ts";
+import { ConfigError, normalizePublicUrl, type BotEntry, type NotifyTarget } from "./config.ts";
 import { decryptSecret, encryptSecret } from "./crypto.ts";
 import { transaction } from "./db.ts";
 import {
@@ -1032,6 +1032,31 @@ export class RelayStore {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
       )
       .run(key, value, this.timestamp());
+  }
+
+  deleteSetting(key: string): void {
+    this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+  }
+
+  getPublicUrlOverride(): string | null {
+    const raw = this.getSetting("public_url")?.trim();
+    return raw ? raw : null;
+  }
+
+  setPublicUrlOverride(rawUrl: string | null | undefined): string | null {
+    const trimmed = rawUrl?.trim() ?? "";
+    if (!trimmed) {
+      this.deleteSetting("public_url");
+      return null;
+    }
+    let normalized: string;
+    try {
+      normalized = normalizePublicUrl(trimmed, "public_url");
+    } catch (err) {
+      throw new RelayError("invalid_public_url", err instanceof ConfigError ? err.message : "invalid public URL");
+    }
+    this.setSetting("public_url", normalized);
+    return normalized;
   }
 
   // --- Audit & Viewer ---

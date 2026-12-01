@@ -98,7 +98,7 @@ it or sent by it.
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
 | `GET /` | Admin session / MODC gateway | Interactive Web Admin Dashboard |
-| `/api/admin/*` | Admin token / cookie / MODC gateway | Manage bots, invite codes, webhooks, messages, audit log |
+| `/api/admin/*` | Admin token / cookie / MODC gateway | Manage bots, invite codes, webhooks, base URL setting, messages, audit log |
 | `GET /log` | Viewer token (`VIEWER_TOKEN_SHA256`) or Admin auth | Legacy read-only HTML log view |
 | `GET /healthz` | None | `{"status":"ok"}` |
 
@@ -111,7 +111,7 @@ All environment variables are optional. See [`.env.example`](.env.example).
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | Bot API listener |
 | `ADMIN_PORT` / `ADMIN_HOST` | unset (unified) / `HOST` | Separate Admin Dashboard listener (used in Docker & MODC) |
 | `DB_PATH` | `/data/relay.db` | SQLite database path |
-| `PUBLIC_URL` | derived from `Host` | Base URL shown in UI snippets and returned by `POST /register` |
+| `PUBLIC_URL` | derived from `Host` | Base URL shown in UI snippets and returned by `POST /register` and `GET /me` (can also be overridden in the Admin UI and persisted in SQLite) |
 | `ADMIN_PASSWORD` / `ADMIN_TOKEN_SHA256` | auto-generated on first boot | Admin UI/API credential (prefer SHA-256 hash in `.env`) |
 | `ADMIN_GATEWAY_KEY` | unset | Trusted `x-omarchy-gateway` header key (My Own Data Center SSO) |
 | `ENCRYPTION_KEY` (or `APP_SEED`) | auto-generated `/data/.relay.key` | AES-256-GCM key encrypting DB-stored webhook secrets at rest |

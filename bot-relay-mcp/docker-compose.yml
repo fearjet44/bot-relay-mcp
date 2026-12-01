@@ -1,6 +1,6 @@
 services:
   relay:
-    image: ghcr.io/fearjet44/bot-relay-mcp:0.2.0
+    image: ghcr.io/fearjet44/bot-relay-mcp:0.2.1
     user: "1000:1000"
     restart: unless-stopped
     environment:
@@ -11,7 +11,7 @@ services:
       ADMIN_GATEWAY_KEY: ${APP_GATEWAY_KEY:-}
       ADMIN_PASSWORD: ${APP_PASSWORD:-}
       ENCRYPTION_KEY: ${APP_SEED:-}
-      PUBLIC_URL: http://${SERVER_IP:-localhost}:8780
+      PUBLIC_URL: ${PUBLIC_URL:-http://${SERVER_IP:-localhost}:8780}
       WEBHOOK_ALLOW_HTTP: private
     volumes:
       - ${APP_DATA_DIR:-.}/data:/data

@@ -57,15 +57,22 @@ header.topbar {
   padding: 1rem 1.15rem; margin-bottom: 1rem; box-shadow: var(--shadow);
 }
 .endpoints {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.75rem;
+  display: flex; flex-direction: column; gap: 0.65rem;
 }
 .endpoint-item { display: flex; flex-direction: column; gap: 0.25rem; }
 .endpoint-label { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
-.endpoint-row { display: flex; gap: 0.4rem; align-items: center; }
+.endpoint-row { display: flex; gap: 0.45rem; align-items: center; }
 .endpoint-row code {
-  flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  background: var(--code-bg); padding: 5px 8px; border-radius: 6px; font-size: 12.5px;
+  flex: 1; min-width: 0; overflow-wrap: anywhere; word-break: break-all;
+  background: var(--code-bg); padding: 6px 9px; border-radius: 6px; font-size: 12.5px;
 }
+.baseurl-editor {
+  display: none; margin-bottom: 0.85rem; padding: 0.75rem; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg);
+}
+.baseurl-editor.open { display: block; }
+.baseurl-row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin-top: 0.35rem; }
+.baseurl-row input { flex: 1 1 260px; min-width: 0; background: var(--card); }
 nav.tabs {
   display: flex; gap: 0.35rem; border-bottom: 1px solid var(--border); margin-bottom: 1rem; overflow-x: auto;
 }
@@ -315,6 +322,26 @@ export const ADMIN_JS = `(() => {
   function renderEndpoints(srv) {
     $("version-badge").textContent = "v" + srv.version;
     $("logout-btn").style.display = srv.auth_method === "gateway" ? "none" : "";
+    const badge = $("baseurl-badge");
+    if (srv.public_url_source === "db") {
+      badge.className = "pill ok";
+      badge.textContent = "Custom URL";
+    } else if (srv.public_url_source === "env") {
+      badge.className = "pill";
+      badge.textContent = "From env";
+    } else {
+      badge.className = "pill";
+      badge.textContent = "Auto-detected";
+    }
+    $("edit-baseurl-btn").textContent = srv.public_url_override ? "Edit Base URL" : "Set Base URL";
+    $("reset-baseurl-btn").style.display = srv.public_url_override ? "" : "none";
+    const defaultHint = srv.default_public_url ? " Default when cleared: " + srv.default_public_url + "." : "";
+    $("baseurl-hint").textContent =
+      "Saved in SQLite so it survives restarts and MODC updates. Used in snippets below and returned by POST /register and GET /me." +
+      defaultHint;
+    if (!$("baseurl-form").classList.contains("open")) {
+      $("baseurl-input").value = srv.public_url_override || srv.public_url || "";
+    }
     const wrap = $("endpoints");
     const items = [
       ["MCP Endpoint", srv.mcp_url],
@@ -580,6 +607,54 @@ export const ADMIN_JS = `(() => {
     }
   });
 
+  $("edit-baseurl-btn").addEventListener("click", () => {
+    const form = $("baseurl-form");
+    const opening = !form.classList.contains("open");
+    $("baseurl-err").textContent = "";
+    if (opening && state && state.server) {
+      $("baseurl-input").value = state.server.public_url_override || state.server.public_url || "";
+    }
+    form.classList.toggle("open", opening);
+    if (opening) $("baseurl-input").focus();
+  });
+
+  $("cancel-baseurl-btn").addEventListener("click", () => {
+    $("baseurl-err").textContent = "";
+    $("baseurl-form").classList.remove("open");
+  });
+
+  $("baseurl-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("baseurl-err").textContent = "";
+    const raw = $("baseurl-input").value.trim();
+    try {
+      await api("/api/admin/settings/public-url", {
+        method: "PUT",
+        body: { public_url: raw || null },
+      });
+      $("baseurl-form").classList.remove("open");
+      await refresh();
+      toast(raw ? "Base URL updated" : "Base URL reset to default");
+    } catch (err) {
+      $("baseurl-err").textContent = err.message;
+    }
+  });
+
+  $("reset-baseurl-btn").addEventListener("click", async () => {
+    $("baseurl-err").textContent = "";
+    try {
+      await api("/api/admin/settings/public-url", {
+        method: "PUT",
+        body: { public_url: null },
+      });
+      $("baseurl-form").classList.remove("open");
+      await refresh();
+      toast("Base URL reset to default");
+    } catch (err) {
+      $("baseurl-err").textContent = err.message;
+    }
+  });
+
   $("add-bot-btn").addEventListener("click", openAddBotModal);
   $("refresh-btn").addEventListener("click", () => refresh().then(() => toast("Refreshed")).catch((e) => toast(e.message)));
   $("logout-btn").addEventListener("click", async () => {
@@ -625,6 +700,26 @@ export function renderAdminPage(titleSuffix?: string): string {
   </header>
 
   <section class="card">
+    <div class="section-head" style="margin-bottom:0.65rem">
+      <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap">
+        <h2>Bot API Endpoints</h2>
+        <span id="baseurl-badge" class="pill">Auto-detected</span>
+      </div>
+      <button id="edit-baseurl-btn" class="small" type="button">Set Base URL</button>
+    </div>
+    <form id="baseurl-form" class="baseurl-editor">
+      <div class="field">
+        <label for="baseurl-input">Public / Tailnet Base URL (include Bot API port, e.g. :8780)</label>
+        <div class="baseurl-row">
+          <input id="baseurl-input" type="url" placeholder="http://my-server.tail1234.ts.net:8780">
+          <button type="submit" class="primary small">Save</button>
+          <button id="reset-baseurl-btn" type="button" class="small" style="display:none">Reset to Default</button>
+          <button id="cancel-baseurl-btn" type="button" class="small">Cancel</button>
+        </div>
+      </div>
+      <div id="baseurl-hint" class="muted" style="margin-top:0.4rem"></div>
+      <div id="baseurl-err" class="err"></div>
+    </form>
     <div id="endpoints" class="endpoints"></div>
   </section>
 
