@@ -17,6 +17,10 @@ export function generateInviteCode(): string {
   return `join_${randomBytes(18).toString("base64url")}`;
 }
 
+export function generateRecoveryCode(): string {
+  return `rec_${randomBytes(18).toString("base64url")}`;
+}
+
 export function generateAdminPassword(): string {
   return randomBytes(18).toString("base64url");
 }

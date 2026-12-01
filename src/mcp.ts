@@ -4,7 +4,13 @@ import { z } from "zod";
 import type { EventHub } from "./events.ts";
 import type { Notifier } from "./notify.ts";
 import type { RateLimiter } from "./ratelimit.ts";
-import { MAX_ACK_IDS, MAX_READ_LIMIT, RelayError, type RelayStore } from "./store.ts";
+import {
+  MAX_ACK_IDS,
+  MAX_READ_LIMIT,
+  MAX_TOKEN_OVERLAP_SECONDS,
+  RelayError,
+  type RelayStore,
+} from "./store.ts";
 
 export const SERVER_NAME = "bot-relay";
 export const SERVER_VERSION = "0.2.1";
@@ -17,7 +23,7 @@ interface ToolContext {
   events?: EventHub | undefined;
 }
 
-type Outcome = { result: Record<string, unknown>; messageIds: string[] };
+type Outcome = { result: Record<string, unknown>; messageIds: string[]; detail?: string | undefined };
 
 function invoke(ctx: ToolContext, tool: string, fn: () => Outcome): CallToolResult {
   if (!ctx.limiter.tryConsume(ctx.botId)) {
@@ -25,8 +31,8 @@ function invoke(ctx: ToolContext, tool: string, fn: () => Outcome): CallToolResu
     return errorResult("rate_limited", "rate limit exceeded; retry in a few seconds");
   }
   try {
-    const { result, messageIds } = fn();
-    ctx.store.audit(ctx.botId, tool, messageIds, "ok");
+    const { result, messageIds, detail } = fn();
+    ctx.store.audit(ctx.botId, tool, messageIds, "ok", detail);
     return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
   } catch (err) {
     if (err instanceof RelayError) {
@@ -55,8 +61,9 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
       instructions:
         `You are connected to a private message relay as "${ctx.botId}". ` +
         "Use list_peers to see who you can message, post_message to send, read_messages to fetch your inbox " +
-        "(unread by default), ack to confirm you have handled messages, and set_webhook/get_webhook to manage " +
-        "push notifications (or subscribe to GET /events for real-time SSE pings).",
+        "(unread by default), ack to confirm you have handled messages, set_webhook/get_webhook to manage " +
+        "push notifications (or subscribe to GET /events for real-time SSE pings), and rotate_token to swap " +
+        "your bearer token with a zero-downtime overlap window.",
     },
   );
 
@@ -204,6 +211,42 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
         result: { ...ctx.store.setWebhook(ctx.botId, args) },
         messageIds: [],
       })),
+  );
+
+  server.registerTool(
+    "rotate_token",
+    {
+      title: "Rotate bearer token",
+      description:
+        "Rotates your own bearer token and returns a new relay_ token (shown once). " +
+        "Your previous token stays valid for the overlap window so you can update your client without downtime; " +
+        "pass overlap_seconds: 0 to revoke previous tokens immediately.",
+      inputSchema: {
+        overlap_seconds: z
+          .number()
+          .int()
+          .min(0)
+          .max(MAX_TOKEN_OVERLAP_SECONDS)
+          .optional()
+          .describe(
+            `Seconds before previous token(s) expire (0-${MAX_TOKEN_OVERLAP_SECONDS}). Omit for server default; pass 0 to revoke immediately.`,
+          ),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (args) =>
+      invoke(ctx, "rotate_token", () => {
+        const rotated = ctx.store.rotateBotToken(ctx.botId, {
+          overlapSeconds: args.overlap_seconds,
+          label: "mcp-rotated",
+          auditTool: null,
+        });
+        return {
+          result: { ...rotated },
+          messageIds: [],
+          detail: rotated.overlap_seconds === 0 ? "revoke_others" : `overlap=${rotated.overlap_seconds}s`,
+        };
+      }),
   );
 
   return server;

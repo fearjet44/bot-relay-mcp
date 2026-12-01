@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { generateInviteCode, generateToken, sha256 } from "./auth.ts";
+import { generateInviteCode, generateRecoveryCode, generateToken, sha256 } from "./auth.ts";
 import { ConfigError, normalizePublicUrl, type BotEntry, type NotifyTarget } from "./config.ts";
 import { decryptSecret, encryptSecret } from "./crypto.ts";
 import { transaction } from "./db.ts";
@@ -14,9 +14,11 @@ import {
 
 export class RelayError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  readonly botId?: string | undefined;
+  constructor(code: string, message: string, botId?: string) {
     super(message);
     this.code = code;
+    this.botId = botId;
   }
 }
 
@@ -30,6 +32,7 @@ export interface RelayStoreOptions {
   encryptionKey?: Buffer | undefined;
   webhookPolicy?: WebhookPolicy | undefined;
   envNotify?: ReadonlyMap<string, NotifyTarget> | undefined;
+  tokenOverlapSeconds?: number | undefined;
 }
 
 export interface MessageView {
@@ -109,8 +112,37 @@ export interface BotSummary {
   last_seen_at: string | null;
   revoked_at: string | null;
   active_tokens: number;
+  recovery_codes_remaining: number;
   unread_count: number;
   webhook: WebhookInfo;
+}
+
+export interface TokenRotationResult {
+  token_id: string;
+  token: string;
+  revoked_count: number;
+  overlap_seconds: number;
+  old_tokens_expire_at: string | null;
+}
+
+export interface RecoveryCodeSummary {
+  id: string;
+  code_prefix: string;
+  created_at: string;
+  used_at: string | null;
+  revoked_at: string | null;
+  status: "active" | "used" | "revoked";
+}
+
+export interface RecoveryResult {
+  bot_id: string;
+  display_name: string | null;
+  token_id: string;
+  token: string;
+  revoked_count: number;
+  overlap_seconds: number;
+  old_tokens_expire_at: string | null;
+  remaining_recovery_codes: number;
 }
 
 export interface InviteSummary {
@@ -184,10 +216,34 @@ interface InviteRow {
   last_used_at: string | null;
 }
 
+interface RecoveryCodeRow {
+  id: string;
+  bot_id: string;
+  code_hash: string;
+  code_prefix: string;
+  created_at: string;
+  used_at: string | null;
+  revoked_at: string | null;
+}
+
 export const MAX_READ_LIMIT = 200;
 export const MAX_ACK_IDS = 200;
+export const DEFAULT_TOKEN_OVERLAP_SECONDS = 300;
+export const MAX_TOKEN_OVERLAP_SECONDS = 86400;
+export const DEFAULT_RECOVERY_CODE_COUNT = 5;
+export const MAX_RECOVERY_CODES = 20;
 const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const LAST_SEEN_THROTTLE_MS = 60_000;
+
+function parseOverlapSeconds(overlapSeconds: number): number {
+  if (!Number.isInteger(overlapSeconds) || overlapSeconds < 0 || overlapSeconds > MAX_TOKEN_OVERLAP_SECONDS) {
+    throw new RelayError(
+      "invalid_overlap",
+      `overlap_seconds must be an integer between 0 and ${MAX_TOKEN_OVERLAP_SECONDS}`,
+    );
+  }
+  return overlapSeconds;
+}
 
 function normalizeSince(since: string | undefined): string | undefined {
   if (since === undefined) return undefined;
@@ -218,6 +274,7 @@ export class RelayStore {
   private readonly now: () => Date;
   private readonly encryptionKey: Buffer;
   private readonly webhookPolicy: WebhookPolicy;
+  private readonly defaultTokenOverlapSeconds: number;
   private readonly lastSeenCache = new Map<string, number>();
 
   constructor(
@@ -245,11 +302,16 @@ export class RelayStore {
       this.encryptionKey = randomBytes(32);
       this.webhookPolicy = DEFAULT_WEBHOOK_POLICY;
       this.envNotify = new Map();
+      this.defaultTokenOverlapSeconds = DEFAULT_TOKEN_OVERLAP_SECONDS;
     } else {
       this.now = optsOrNow?.now ?? (() => new Date());
       this.encryptionKey = optsOrNow?.encryptionKey ?? randomBytes(32);
       this.webhookPolicy = optsOrNow?.webhookPolicy ?? DEFAULT_WEBHOOK_POLICY;
       this.envNotify = optsOrNow?.envNotify ?? new Map();
+      this.defaultTokenOverlapSeconds =
+        optsOrNow?.tokenOverlapSeconds !== undefined
+          ? parseOverlapSeconds(optsOrNow.tokenOverlapSeconds)
+          : DEFAULT_TOKEN_OVERLAP_SECONDS;
     }
   }
 
@@ -279,9 +341,9 @@ export class RelayStore {
         `SELECT t.bot_id, t.token_hash
          FROM bot_tokens t
          JOIN bots b ON b.id = t.bot_id
-         WHERE t.revoked_at IS NULL AND b.revoked_at IS NULL`,
+         WHERE t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?) AND b.revoked_at IS NULL`,
       )
-      .all() as unknown as { bot_id: string; token_hash: string }[];
+      .all(this.timestamp()) as unknown as { bot_id: string; token_hash: string }[];
     for (const row of rows) {
       entries.push({ id: row.bot_id, tokenHash: Buffer.from(row.token_hash, "hex") });
     }
@@ -534,11 +596,22 @@ export class RelayStore {
     const dbRows = this.db.prepare("SELECT * FROM bots ORDER BY created_at DESC").all() as unknown as BotRow[];
     const dbById = new Map<string, BotRow>(dbRows.map((r) => [r.id, r]));
 
+    const now = this.timestamp();
     const tokenCounts = new Map<string, number>();
     const tokenRows = this.db
-      .prepare("SELECT bot_id, COUNT(*) AS c FROM bot_tokens WHERE revoked_at IS NULL GROUP BY bot_id")
-      .all() as unknown as { bot_id: string; c: number }[];
+      .prepare(
+        "SELECT bot_id, COUNT(*) AS c FROM bot_tokens WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) GROUP BY bot_id",
+      )
+      .all(now) as unknown as { bot_id: string; c: number }[];
     for (const r of tokenRows) tokenCounts.set(r.bot_id, Number(r.c));
+
+    const recoveryCounts = new Map<string, number>();
+    const recoveryRows = this.db
+      .prepare(
+        "SELECT bot_id, COUNT(*) AS c FROM recovery_codes WHERE used_at IS NULL AND revoked_at IS NULL GROUP BY bot_id",
+      )
+      .all() as unknown as { bot_id: string; c: number }[];
+    for (const r of recoveryRows) recoveryCounts.set(r.bot_id, Number(r.c));
 
     const envTokenCounts = new Map<string, number>();
     for (const e of this.envBotEntries) {
@@ -570,6 +643,7 @@ export class RelayStore {
         last_seen_at: row?.last_seen_at ?? null,
         revoked_at: isEnv ? null : (row?.revoked_at ?? null),
         active_tokens: (tokenCounts.get(id) ?? 0) + (envTokenCounts.get(id) ?? 0),
+        recovery_codes_remaining: isEnv ? 0 : (recoveryCounts.get(id) ?? 0),
         unread_count: unreadCounts.get(id) ?? 0,
         webhook: this.webhookInfoForRow(id, row),
       });
@@ -623,37 +697,90 @@ export class RelayStore {
     });
   }
 
-  rotateBotToken(botId: string, opts: { revokeOthers?: boolean | undefined; label?: string | undefined } = {}): {
-    token_id: string;
-    token: string;
-    revoked_count: number;
-  } {
-    if (this.envBotIds.has(botId) && !this.db.prepare("SELECT 1 FROM bots WHERE id = ?").get(botId)) {
-      throw new RelayError("managed_by_env", `bot "${botId}" is configured via BOTS env var`);
+  private issueRotatedToken(
+    botId: string,
+    nowMs: number,
+    effectiveOverlap: number,
+    label: string,
+  ): TokenRotationResult {
+    const now = new Date(nowMs).toISOString();
+    let revokedCount = 0;
+    let oldTokensExpireAt: string | null = null;
+
+    if (effectiveOverlap === 0) {
+      const res = this.db
+        .prepare(
+          "UPDATE bot_tokens SET revoked_at = ? WHERE bot_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+        )
+        .run(now, botId, now);
+      revokedCount = Number(res.changes);
+    } else {
+      oldTokensExpireAt = new Date(nowMs + effectiveOverlap * 1000).toISOString();
+      // Never extend an already-shorter expiry from an earlier rotation.
+      this.db
+        .prepare(
+          `UPDATE bot_tokens
+           SET expires_at = CASE
+             WHEN expires_at IS NULL OR expires_at > ? THEN ?
+             ELSE expires_at
+           END
+           WHERE bot_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
+        )
+        .run(oldTokensExpireAt, oldTokensExpireAt, botId, now);
     }
+
+    const tokenId = `tok_${randomUUID()}`;
+    const token = generateToken("relay_");
+    const tokenHash = sha256(token).toString("hex");
+    this.db
+      .prepare("INSERT INTO bot_tokens (id, bot_id, token_hash, label, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(tokenId, botId, tokenHash, label, now);
+    return {
+      token_id: tokenId,
+      token,
+      revoked_count: revokedCount,
+      overlap_seconds: effectiveOverlap,
+      old_tokens_expire_at: oldTokensExpireAt,
+    };
+  }
+
+  rotateBotToken(
+    botId: string,
+    opts: {
+      revokeOthers?: boolean | undefined;
+      overlapSeconds?: number | undefined;
+      label?: string | undefined;
+      auditTool?: string | null | undefined;
+    } = {},
+  ): TokenRotationResult {
+    if (this.envBotIds.has(botId)) {
+      throw new RelayError("managed_by_env", `bot "${botId}" is configured via BOTS env var`, botId);
+    }
+    const effectiveOverlap =
+      opts.revokeOthers === true
+        ? 0
+        : opts.overlapSeconds !== undefined
+          ? parseOverlapSeconds(opts.overlapSeconds)
+          : this.defaultTokenOverlapSeconds;
+
     return transaction(this.db, () => {
       const bot = this.db.prepare("SELECT id, revoked_at FROM bots WHERE id = ?").get(botId) as
         | { id: string; revoked_at: string | null }
         | undefined;
-      if (!bot) throw new RelayError("unknown_bot", `bot "${botId}" not found`);
-      if (bot.revoked_at) throw new RelayError("bot_revoked", `bot "${botId}" is revoked`);
+      if (!bot) throw new RelayError("unknown_bot", `bot "${botId}" not found`, botId);
+      if (bot.revoked_at) throw new RelayError("bot_revoked", `bot "${botId}" is revoked`, botId);
 
-      const now = this.timestamp();
-      let revokedCount = 0;
-      if (opts.revokeOthers) {
-        const res = this.db
-          .prepare("UPDATE bot_tokens SET revoked_at = ? WHERE bot_id = ? AND revoked_at IS NULL")
-          .run(now, botId);
-        revokedCount = Number(res.changes);
+      const rotated = this.issueRotatedToken(botId, this.now().getTime(), effectiveOverlap, opts.label ?? "rotated");
+      if (opts.auditTool !== null) {
+        this.audit(
+          botId,
+          opts.auditTool ?? "rotate_token",
+          [],
+          "ok",
+          effectiveOverlap === 0 ? "revoke_others" : `overlap=${effectiveOverlap}s`,
+        );
       }
-      const tokenId = `tok_${randomUUID()}`;
-      const token = generateToken("relay_");
-      const tokenHash = sha256(token).toString("hex");
-      this.db
-        .prepare("INSERT INTO bot_tokens (id, bot_id, token_hash, label, created_at) VALUES (?, ?, ?, ?, ?)")
-        .run(tokenId, botId, tokenHash, opts.label ?? "rotated", now);
-      this.audit(botId, "rotate_token", [], "ok", opts.revokeOthers ? "revoke_others" : "overlap");
-      return { token_id: tokenId, token, revoked_count: revokedCount };
+      return rotated;
     });
   }
 
@@ -667,6 +794,9 @@ export class RelayStore {
       const now = this.timestamp();
       this.db.prepare("UPDATE bots SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?").run(now, botId);
       this.db.prepare("UPDATE bot_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE bot_id = ?").run(now, botId);
+      this.db
+        .prepare("UPDATE recovery_codes SET revoked_at = COALESCE(revoked_at, ?) WHERE bot_id = ? AND used_at IS NULL")
+        .run(now, botId);
       this.audit(botId, "admin.revoke_bot", [], "ok");
     });
   }
@@ -902,6 +1032,214 @@ export class RelayStore {
         display_name: displayName,
         token,
         webhook: webhook.url ? { url: webhook.url, secret: webhook.secretPlain, enabled: true } : null,
+      };
+    });
+  }
+
+  // --- Recovery Codes ---
+
+  generateRecoveryCodes(
+    botId: string,
+    opts: { count?: number | undefined; replaceExisting?: boolean | undefined } = {},
+  ): {
+    bot_id: string;
+    codes: string[];
+    count: number;
+    replaced_count: number;
+    remaining: number;
+  } {
+    if (this.envBotIds.has(botId)) {
+      throw new RelayError("managed_by_env", `bot "${botId}" is configured via BOTS env var`, botId);
+    }
+    const count = opts.count === undefined ? DEFAULT_RECOVERY_CODE_COUNT : opts.count;
+    if (!Number.isInteger(count) || count < 1 || count > MAX_RECOVERY_CODES) {
+      throw new RelayError("invalid_count", `count must be an integer between 1 and ${MAX_RECOVERY_CODES}`, botId);
+    }
+    const replaceExisting = opts.replaceExisting !== false;
+
+    return transaction(this.db, () => {
+      const bot = this.db.prepare("SELECT id, revoked_at FROM bots WHERE id = ?").get(botId) as
+        | { id: string; revoked_at: string | null }
+        | undefined;
+      if (!bot) throw new RelayError("unknown_bot", `bot "${botId}" not found`, botId);
+      if (bot.revoked_at) throw new RelayError("bot_revoked", `bot "${botId}" is revoked`, botId);
+
+      const now = this.timestamp();
+      let replacedCount = 0;
+      if (replaceExisting) {
+        const res = this.db
+          .prepare("UPDATE recovery_codes SET revoked_at = ? WHERE bot_id = ? AND used_at IS NULL AND revoked_at IS NULL")
+          .run(now, botId);
+        replacedCount = Number(res.changes);
+      } else {
+        const activeRow = this.db
+          .prepare(
+            "SELECT COUNT(*) AS c FROM recovery_codes WHERE bot_id = ? AND used_at IS NULL AND revoked_at IS NULL",
+          )
+          .get(botId) as { c: number };
+        const existingActive = Number(activeRow.c);
+        if (existingActive + count > MAX_RECOVERY_CODES) {
+          throw new RelayError(
+            "too_many_recovery_codes",
+            `a bot may have at most ${MAX_RECOVERY_CODES} active recovery codes`,
+            botId,
+          );
+        }
+      }
+
+      const codes: string[] = [];
+      const insert = this.db.prepare(
+        `INSERT INTO recovery_codes (id, bot_id, code_hash, code_prefix, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      );
+      for (let i = 0; i < count; i++) {
+        const code = generateRecoveryCode();
+        codes.push(code);
+        insert.run(`rc_${randomUUID()}`, botId, sha256(code).toString("hex"), code.slice(0, 8), now);
+      }
+
+      const remainingRow = this.db
+        .prepare("SELECT COUNT(*) AS c FROM recovery_codes WHERE bot_id = ? AND used_at IS NULL AND revoked_at IS NULL")
+        .get(botId) as { c: number };
+      const remaining = Number(remainingRow.c);
+      this.audit(
+        botId,
+        "admin.generate_recovery_codes",
+        [],
+        "ok",
+        `count=${count}${replacedCount ? `,replaced=${replacedCount}` : ""}`,
+      );
+      return { bot_id: botId, codes, count, replaced_count: replacedCount, remaining };
+    });
+  }
+
+  listRecoveryCodes(botId: string): {
+    bot_id: string;
+    remaining: number;
+    codes: RecoveryCodeSummary[];
+  } {
+    const existsInDb = this.db.prepare("SELECT 1 FROM bots WHERE id = ?").get(botId) !== undefined;
+    if (!existsInDb && !this.envBotIds.has(botId)) {
+      throw new RelayError("unknown_bot", `bot "${botId}" not found`, botId);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT id, code_prefix, created_at, used_at, revoked_at
+         FROM recovery_codes
+         WHERE bot_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 100`,
+      )
+      .all(botId) as unknown as Omit<RecoveryCodeRow, "bot_id" | "code_hash">[];
+    const remainingRow = this.db
+      .prepare("SELECT COUNT(*) AS c FROM recovery_codes WHERE bot_id = ? AND used_at IS NULL AND revoked_at IS NULL")
+      .get(botId) as { c: number };
+    return {
+      bot_id: botId,
+      remaining: Number(remainingRow.c),
+      codes: rows.map((r) => ({
+        id: r.id,
+        code_prefix: r.code_prefix,
+        created_at: r.created_at,
+        used_at: r.used_at,
+        revoked_at: r.revoked_at,
+        status: r.used_at ? "used" : r.revoked_at ? "revoked" : "active",
+      })),
+    };
+  }
+
+  revokeRecoveryCodes(botId: string): { revoked_count: number } {
+    if (this.envBotIds.has(botId)) {
+      throw new RelayError("managed_by_env", `bot "${botId}" is configured via BOTS env var`, botId);
+    }
+    return transaction(this.db, () => {
+      const bot = this.db.prepare("SELECT id FROM bots WHERE id = ?").get(botId);
+      if (!bot) throw new RelayError("unknown_bot", `bot "${botId}" not found`, botId);
+      const res = this.db
+        .prepare("UPDATE recovery_codes SET revoked_at = ? WHERE bot_id = ? AND used_at IS NULL AND revoked_at IS NULL")
+        .run(this.timestamp(), botId);
+      const revokedCount = Number(res.changes);
+      this.audit(botId, "admin.revoke_recovery_codes", [], "ok", `revoked=${revokedCount}`);
+      return { revoked_count: revokedCount };
+    });
+  }
+
+  redeemRecoveryCode(input: {
+    code: string;
+    botId?: string | undefined;
+    revokeOthers?: boolean | undefined;
+    overlapSeconds?: number | undefined;
+  }): RecoveryResult {
+    const rawCode = input.code.trim();
+    if (!rawCode || rawCode.length > 512) {
+      throw new RelayError("invalid_recovery_code", "invalid or revoked recovery code");
+    }
+    const presentedDigest = sha256(rawCode);
+    const revokeOthers = input.revokeOthers !== false;
+    const effectiveOverlap = revokeOthers
+      ? 0
+      : input.overlapSeconds !== undefined
+        ? parseOverlapSeconds(input.overlapSeconds)
+        : this.defaultTokenOverlapSeconds;
+
+    return transaction(this.db, () => {
+      const candidates = this.db
+        .prepare("SELECT * FROM recovery_codes WHERE revoked_at IS NULL")
+        .all() as unknown as RecoveryCodeRow[];
+      let matched: RecoveryCodeRow | undefined;
+      for (const row of candidates) {
+        const stored = Buffer.from(row.code_hash, "hex");
+        if (stored.length === presentedDigest.length && timingSafeEqual(presentedDigest, stored) && !matched) {
+          matched = row;
+        }
+      }
+
+      if (!matched) {
+        throw new RelayError("invalid_recovery_code", "invalid or revoked recovery code");
+      }
+      if (matched.used_at) {
+        throw new RelayError("recovery_code_used", "recovery code has already been used", matched.bot_id);
+      }
+
+      const bot = this.db
+        .prepare("SELECT id, display_name, revoked_at FROM bots WHERE id = ?")
+        .get(matched.bot_id) as { id: string; display_name: string | null; revoked_at: string | null } | undefined;
+      if (!bot || this.envBotIds.has(matched.bot_id)) {
+        throw new RelayError("unknown_bot", `bot "${matched.bot_id}" not found`, matched.bot_id);
+      }
+      if (bot.revoked_at) {
+        throw new RelayError("bot_revoked", `bot "${matched.bot_id}" is revoked`, matched.bot_id);
+      }
+
+      const requestedBotId = input.botId?.trim();
+      if (requestedBotId && requestedBotId !== matched.bot_id) {
+        throw new RelayError(
+          "bot_id_mismatch",
+          `this recovery code belongs to bot "${matched.bot_id}" and cannot mint a token for "${requestedBotId}"`,
+          matched.bot_id,
+        );
+      }
+
+      const nowMs = this.now().getTime();
+      const now = new Date(nowMs).toISOString();
+      const usedRes = this.db
+        .prepare("UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL")
+        .run(now, matched.id);
+      if (Number(usedRes.changes) !== 1) {
+        throw new RelayError("recovery_code_used", "recovery code has already been used", matched.bot_id);
+      }
+
+      const rotated = this.issueRotatedToken(matched.bot_id, nowMs, effectiveOverlap, `recovery:${matched.id}`);
+      const remainingRow = this.db
+        .prepare("SELECT COUNT(*) AS c FROM recovery_codes WHERE bot_id = ? AND used_at IS NULL AND revoked_at IS NULL")
+        .get(matched.bot_id) as { c: number };
+      this.audit(matched.bot_id, "recover_token", [], "ok", matched.id);
+
+      return {
+        bot_id: matched.bot_id,
+        display_name: bot.display_name,
+        ...rotated,
+        remaining_recovery_codes: Number(remainingRow.c),
       };
     });
   }
