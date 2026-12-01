@@ -113,7 +113,7 @@ export function createBotApp(deps: AppDeps): express.Express {
         webhookSecret: typeof body.webhook_secret === "string" ? body.webhook_secret : undefined,
       });
       res.locals.botId = result.bot_id;
-      const base = resolvePublicBaseUrl(config, req);
+      const base = resolvePublicBaseUrl(config, req, store);
       res.status(201).json({
         bot_id: result.bot_id,
         display_name: result.display_name,
@@ -199,7 +199,7 @@ export function createBotApp(deps: AppDeps): express.Express {
   app.get("/me", requireBot, (req, res) => {
     res.set("Cache-Control", "no-store");
     const botId = res.locals.botId as string;
-    const base = resolvePublicBaseUrl(config, req);
+    const base = resolvePublicBaseUrl(config, req, store);
     res.json({
       bot_id: botId,
       display_name: store.getBotDisplayName(botId),

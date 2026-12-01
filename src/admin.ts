@@ -31,7 +31,13 @@ export interface AdminRouterDeps {
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
-export function resolvePublicBaseUrl(config: Config, req: Request): string {
+export function resolvePublicBaseUrl(
+  config: Config,
+  req: Request,
+  store?: Pick<RelayStore, "getPublicUrlOverride">,
+): string {
+  const override = store?.getPublicUrlOverride();
+  if (override) return override;
   if (config.publicUrl) return config.publicUrl;
   const host = req.headers.host || `127.0.0.1:${config.port}`;
   const isTls = Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
@@ -249,11 +255,17 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
     "/api/admin/overview",
     requireAdminApi,
     handleAdmin((req, res) => {
-      const base = resolvePublicBaseUrl(config, req);
+      const override = store.getPublicUrlOverride();
+      const defaultBase = resolvePublicBaseUrl(config, req);
+      const base = override ?? defaultBase;
+      const source = override ? "db" : config.publicUrl ? "env" : "request";
       res.json({
         server: {
           version: SERVER_VERSION,
           public_url: base,
+          public_url_override: override,
+          public_url_source: source,
+          default_public_url: defaultBase,
           mcp_url: `${base}/mcp`,
           events_url: `${base}/events`,
           register_url: `${base}/register`,
@@ -266,6 +278,43 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
         messages: store.recentMessages(100),
         audit: store.recentAudit(100),
       });
+    }),
+  );
+
+  router.put(
+    "/api/admin/settings/public-url",
+    requireAdminApi,
+    jsonBody,
+    handleAdmin((req, res) => {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const raw = body.public_url;
+      if (raw !== undefined && raw !== null && typeof raw !== "string") {
+        store.audit(null, "admin.set_public_url", [], "error", "invalid_public_url");
+        res.status(400).json({ error: "invalid_public_url", message: "public_url must be a string or null" });
+        return;
+      }
+      try {
+        const override = store.setPublicUrlOverride(raw);
+        store.audit(null, "admin.set_public_url", [], "ok", override ?? "default");
+        const defaultBase = resolvePublicBaseUrl(config, req);
+        const base = override ?? defaultBase;
+        const source = override ? "db" : config.publicUrl ? "env" : "request";
+        res.json({
+          ok: true,
+          public_url: base,
+          public_url_override: override,
+          public_url_source: source,
+          default_public_url: defaultBase,
+          mcp_url: `${base}/mcp`,
+          events_url: `${base}/events`,
+          register_url: `${base}/register`,
+        });
+      } catch (err) {
+        if (err instanceof RelayError) {
+          store.audit(null, "admin.set_public_url", [], "error", err.code);
+        }
+        throw err;
+      }
     }),
   );
 
@@ -390,7 +439,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
               ? body.expires_in_seconds
               : undefined,
       });
-      const base = resolvePublicBaseUrl(config, req);
+      const base = resolvePublicBaseUrl(config, req, store);
       const sampleBotId = created.invite.bot_id ?? "my-bot";
       const regPayload = JSON.stringify({ code: created.code, bot_id: sampleBotId });
       const curlExample = `curl -sS -X POST '${base}/register' \\\n  -H 'Content-Type: application/json' \\\n  -d '${regPayload}'`;

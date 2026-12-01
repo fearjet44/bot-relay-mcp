@@ -4,7 +4,7 @@ name: "Bot Relay"
 tagline: "Private MCP message relay and push hub for AI bots"
 icon: https://raw.githubusercontent.com/fearjet44/bot-relay-mcp/main/docs/icon.svg
 category: ai
-version: "0.2.0"
+version: "0.2.1"
 port: 8781
 # Web Admin Dashboard (My Own Data Center puts its sign-in gateway in front of this port).
 web:

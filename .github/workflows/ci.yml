@@ -44,7 +44,7 @@ jobs:
           # Bot port must not expose admin API
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18390/api/admin/overview)" = 404
           # Admin API works with ADMIN_PASSWORD
-          curl -fsS -H 'Authorization: Bearer ci-admin-pass' http://127.0.0.1:18391/api/admin/overview | grep -q '"version":"0.2.0"'
+          curl -fsS -H 'Authorization: Bearer ci-admin-pass' http://127.0.0.1:18391/api/admin/overview | grep -q '"version":"0.2.1"'
           # Bot self-registers using bootstrap invite code
           reg=$(curl -fsS -X POST http://127.0.0.1:18390/register \
             -H 'Content-Type: application/json' \

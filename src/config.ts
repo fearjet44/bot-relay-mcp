@@ -179,19 +179,33 @@ function parseWebhookHttpPolicy(env: NodeJS.ProcessEnv): WebhookHttpPolicy {
   throw new ConfigError('WEBHOOK_ALLOW_HTTP must be "private", "always", or "never"');
 }
 
-function parsePublicUrl(raw: string | undefined, hostname: string | undefined): string | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed) return hostname ? `https://${hostname}` : undefined;
+export function normalizePublicUrl(raw: string, label = "PUBLIC_URL"): string {
+  const trimmed = raw.trim();
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new ConfigError("PUBLIC_URL must be a valid http:// or https:// URL");
+    throw new ConfigError(`${label} must be a valid http:// or https:// URL`);
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new ConfigError("PUBLIC_URL must use http:// or https://");
+    throw new ConfigError(`${label} must use http:// or https://`);
+  }
+  if (!parsed.hostname) {
+    throw new ConfigError(`${label} must include a hostname or IP address`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new ConfigError(`${label} must not embed credentials`);
+  }
+  if (parsed.search || parsed.hash) {
+    throw new ConfigError(`${label} must not include a query string or fragment`);
   }
   return trimmed.replace(/\/+$/, "");
+}
+
+function parsePublicUrl(raw: string | undefined, hostname: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return hostname ? `https://${hostname}` : undefined;
+  return normalizePublicUrl(trimmed, "PUBLIC_URL");
 }
 
 const MIN_INVITE_TTL_SECONDS = 60;

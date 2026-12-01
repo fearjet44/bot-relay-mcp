@@ -183,4 +183,127 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("overrides PUBLIC_URL via Admin settings API across overview, invites, /register, and /me, and stacks endpoints vertically", async () => {
+    const gatewayKey = "modc-gw-key-test";
+    const s = await startSplitServer({
+      PUBLIC_URL: "http://192.168.1.50:8780",
+      ADMIN_TOKEN_SHA256: sha256(ADMIN_TOKEN).toString("hex"),
+      ADMIN_GATEWAY_KEY: gatewayKey,
+    });
+
+    try {
+      const gwHeaders = { "x-omarchy-gateway": gatewayKey, "Content-Type": "application/json" };
+
+      // Initially reflects MODC's env PUBLIC_URL (192.168.1.50)
+      const initialRes = await fetch(`${s.adminUrl}/api/admin/overview`, { headers: gwHeaders });
+      assert.equal(initialRes.status, 200);
+      const initial = (await initialRes.json()) as {
+        server: {
+          public_url: string;
+          public_url_override: string | null;
+          public_url_source: string;
+          default_public_url: string;
+          mcp_url: string;
+        };
+      };
+      assert.equal(initial.server.public_url, "http://192.168.1.50:8780");
+      assert.equal(initial.server.public_url_override, null);
+      assert.equal(initial.server.public_url_source, "env");
+      assert.equal(initial.server.default_public_url, "http://192.168.1.50:8780");
+      assert.equal(initial.server.mcp_url, "http://192.168.1.50:8780/mcp");
+
+      // Admin UI HTML & CSS include Base URL editor and vertical endpoint stacking
+      const html = await (await fetch(`${s.adminUrl}/`, { headers: { "x-omarchy-gateway": gatewayKey } })).text();
+      assert.match(html, /id="baseurl-form"/);
+      assert.match(html, /id="edit-baseurl-btn"/);
+      const css = await (await fetch(`${s.adminUrl}/assets/admin.css`)).text();
+      assert.match(css, /\.endpoints\s*\{\s*display:\s*flex;\s*flex-direction:\s*column;/);
+
+      // Invalid URLs are rejected without modifying stored setting
+      for (const bad of ["not-a-url", "ftp://host:8780", "http://user:pw@host:8780", "http://host:8780?foo=1"]) {
+        const badRes = await fetch(`${s.adminUrl}/api/admin/settings/public-url`, {
+          method: "PUT",
+          headers: gwHeaders,
+          body: JSON.stringify({ public_url: bad }),
+        });
+        assert.equal(badRes.status, 400, `expected 400 for ${bad}`);
+      }
+
+      // Set Tailnet MagicDNS URL (trailing slash normalized)
+      const setRes = await fetch(`${s.adminUrl}/api/admin/settings/public-url`, {
+        method: "PUT",
+        headers: gwHeaders,
+        body: JSON.stringify({ public_url: "http://omarchy-box.tail1234.ts.net:8780/" }),
+      });
+      assert.equal(setRes.status, 200);
+      const updated = (await setRes.json()) as {
+        public_url: string;
+        public_url_override: string | null;
+        public_url_source: string;
+        default_public_url: string;
+        mcp_url: string;
+        events_url: string;
+        register_url: string;
+      };
+      assert.equal(updated.public_url, "http://omarchy-box.tail1234.ts.net:8780");
+      assert.equal(updated.public_url_override, "http://omarchy-box.tail1234.ts.net:8780");
+      assert.equal(updated.public_url_source, "db");
+      assert.equal(updated.default_public_url, "http://192.168.1.50:8780");
+      assert.equal(updated.mcp_url, "http://omarchy-box.tail1234.ts.net:8780/mcp");
+      assert.equal(updated.events_url, "http://omarchy-box.tail1234.ts.net:8780/events");
+      assert.equal(updated.register_url, "http://omarchy-box.tail1234.ts.net:8780/register");
+
+      // Invite snippets, /register, and /me all advertise the Tailnet URL
+      const invRes = await fetch(`${s.adminUrl}/api/admin/invites`, {
+        method: "POST",
+        headers: gwHeaders,
+        body: JSON.stringify({ bot_id: "tailnet-bot" }),
+      });
+      assert.equal(invRes.status, 201);
+      const inv = (await invRes.json()) as { code: string; register_url: string; curl_example: string; bot_prompt: string };
+      assert.equal(inv.register_url, "http://omarchy-box.tail1234.ts.net:8780/register");
+      assert.ok(inv.curl_example.includes("http://omarchy-box.tail1234.ts.net:8780/register"));
+      assert.ok(inv.bot_prompt.includes("http://omarchy-box.tail1234.ts.net:8780/mcp"));
+
+      const regRes = await fetch(`${s.botUrl}/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: inv.code, bot_id: "tailnet-bot" }),
+      });
+      assert.equal(regRes.status, 201);
+      const reg = (await regRes.json()) as { token: string; mcp_url: string; events_url: string };
+      assert.equal(reg.mcp_url, "http://omarchy-box.tail1234.ts.net:8780/mcp");
+      assert.equal(reg.events_url, "http://omarchy-box.tail1234.ts.net:8780/events");
+
+      const meRes = await fetch(`${s.botUrl}/me`, { headers: { Authorization: `Bearer ${reg.token}` } });
+      assert.equal(meRes.status, 200);
+      const me = (await meRes.json()) as { mcp_url: string; events_url: string };
+      assert.equal(me.mcp_url, "http://omarchy-box.tail1234.ts.net:8780/mcp");
+      assert.equal(me.events_url, "http://omarchy-box.tail1234.ts.net:8780/events");
+
+      // Resetting clears the SQLite override and reverts to env PUBLIC_URL
+      const resetRes = await fetch(`${s.adminUrl}/api/admin/settings/public-url`, {
+        method: "PUT",
+        headers: gwHeaders,
+        body: JSON.stringify({ public_url: null }),
+      });
+      assert.equal(resetRes.status, 200);
+      const reset = (await resetRes.json()) as { public_url: string; public_url_override: string | null; public_url_source: string };
+      assert.equal(reset.public_url, "http://192.168.1.50:8780");
+      assert.equal(reset.public_url_override, null);
+      assert.equal(reset.public_url_source, "env");
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("keeps MODC manifest versions and PUBLIC_URL interpolation aligned with package.json", () => {
+    const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
+    const modcCompose = readFileSync("bot-relay-mcp/docker-compose.yml", "utf8");
+    const modcApp = readFileSync("bot-relay-mcp/omarchy-app.yml", "utf8");
+    assert.ok(modcCompose.includes(`image: ghcr.io/fearjet44/bot-relay-mcp:${pkg.version}`));
+    assert.ok(modcCompose.includes("PUBLIC_URL: ${PUBLIC_URL:-http://${SERVER_IP:-localhost}:8780}"));
+    assert.ok(modcApp.includes(`version: "${pkg.version}"`));
+  });
 });
