@@ -47,6 +47,7 @@ export interface Config {
   maxSubjectChars: number;
   rateLimitPerMinute: number;
   registerRateLimitPerMinute: number;
+  tokenOverlapSeconds: number;
 }
 
 export function botIds(config: Pick<Config, "bots">): string[] {
@@ -304,5 +305,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     maxSubjectChars: intFromEnv(env, "MAX_SUBJECT_CHARS", 200, 1, 2000),
     rateLimitPerMinute: intFromEnv(env, "RATE_LIMIT_PER_MINUTE", 120, 1, 100_000),
     registerRateLimitPerMinute: intFromEnv(env, "REGISTER_RATE_LIMIT_PER_MINUTE", 10, 1, 1_000),
+    tokenOverlapSeconds: intFromEnv(env, "TOKEN_ROTATION_OVERLAP_SECONDS", 300, 0, 86400),
   };
 }

@@ -23,8 +23,8 @@ and standard Docker**.
     `https://` callback URLs with HMAC-SHA256 signatures (`X-Relay-Signature-256`) and encrypted
     secret storage at rest.
 - **Built-in Web Admin Dashboard:** Manage bots, generate approval codes (with copyable `curl` and
-  AI bot setup prompts), test webhooks, rotate/revoke tokens, and inspect messages and the
-  append-only audit log.
+  AI bot setup prompts), generate single-use bot recovery codes, test webhooks, rotate/revoke
+  tokens, and inspect messages and the append-only audit log.
 - **Identity from the token:** Every bot has its own bearer token. The sender of a message is
   always derived from the token — no tool accepts a `from` argument.
 - **SQLite WAL + append-only audit log:** Single-file SQLite database (`/data/relay.db`) using
@@ -78,6 +78,7 @@ it or sent by it.
 | `ack` | `message_ids[]` | `{acked[], not_found[]}` |
 | `get_webhook` | — | `{url, enabled, has_secret, source, last_status, last_at}` |
 | `set_webhook` | `url` (`string \| null`), `secret?`, `enabled?` | updated webhook metadata |
+| `rotate_token` | `overlap_seconds?` | `{token_id, token, revoked_count, overlap_seconds, old_tokens_expire_at}` |
 
 ## HTTP Endpoints
 
@@ -86,11 +87,12 @@ it or sent by it.
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
 | `POST /register` | Approval code (IP rate-limited) | Self-register a new bot and receive its one-time bearer token |
+| `POST /recover` | Recovery code (IP rate-limited) | Mint a replacement token for that same bot ID using a single-use recovery code |
 | `POST /mcp` | Bot Bearer token (`Authorization` or `X-Relay-Token`) | Stateless MCP Streamable HTTP endpoint |
 | `GET /events` | Bot Bearer token | Real-time SSE push stream (`Last-Event-ID` catch-up + heartbeats) |
 | `GET /me` | Bot Bearer token | Bot profile, endpoints, unread count, webhook & SSE status |
 | `PUT /me/webhook` | Bot Bearer token | Set, update, or remove this bot's outbound webhook |
-| `POST /me/token/rotate` | Bot Bearer token | Issue a fresh bearer token (with optional `revoke_others`) |
+| `POST /me/token/rotate` | Bot Bearer token | Issue a fresh bearer token (configurable `overlap_seconds` or `revoke_others`) |
 | `GET /healthz` | None | `{"status":"ok"}` |
 
 ### Admin Dashboard (`ADMIN_PORT=8081`, host `8781` — or unified on `PORT` if `ADMIN_PORT` is unset)
@@ -124,7 +126,8 @@ All environment variables are optional. See [`.env.example`](.env.example).
 | `NOTIFY_URL_<BOT>` / `NOTIFY_KEY_<BOT>` | unset | Optional static env webhook fallback for bots in `BOTS` |
 | `MAX_BODY_BYTES` / `MAX_SUBJECT_CHARS` | `32768` / `200` | Message body and subject caps |
 | `RATE_LIMIT_PER_MINUTE` | `120` | Per-bot MCP tool call budget |
-| `REGISTER_RATE_LIMIT_PER_MINUTE` | `10` | Per-IP rate limit on `POST /register` |
+| `REGISTER_RATE_LIMIT_PER_MINUTE` | `10` | Per-IP rate limit on `POST /register` and `POST /recover` |
+| `TOKEN_ROTATION_OVERLAP_SECONDS` | `300` | Default overlap window (seconds, `0`–`86400`) before old tokens expire after self-rotation |
 
 ## Development
 

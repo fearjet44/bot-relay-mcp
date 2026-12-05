@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS threads (
@@ -79,10 +79,22 @@ CREATE TABLE IF NOT EXISTS bot_tokens (
   token_hash   TEXT NOT NULL UNIQUE,
   label        TEXT,
   created_at   TEXT NOT NULL,
+  expires_at   TEXT,
   revoked_at   TEXT,
   last_used_at TEXT
 );
 CREATE INDEX IF NOT EXISTS bot_tokens_bot ON bot_tokens(bot_id, revoked_at);
+
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  id          TEXT PRIMARY KEY,
+  bot_id      TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  code_hash   TEXT NOT NULL UNIQUE,
+  code_prefix TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  used_at     TEXT,
+  revoked_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS recovery_codes_bot ON recovery_codes(bot_id, used_at, revoked_at);
 
 CREATE TABLE IF NOT EXISTS invite_codes (
   id           TEXT PRIMARY KEY,
@@ -115,6 +127,10 @@ export function openDatabase(path: string): DatabaseSync {
   db.exec("BEGIN;");
   try {
     db.exec(SCHEMA);
+    const tokenCols = db.prepare("PRAGMA table_info(bot_tokens)").all() as { name: string }[];
+    if (!tokenCols.some((c) => c.name === "expires_at")) {
+      db.exec("ALTER TABLE bot_tokens ADD COLUMN expires_at TEXT;");
+    }
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
     db.exec("COMMIT;");
   } catch (err) {

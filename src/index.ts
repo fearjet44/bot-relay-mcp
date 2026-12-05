@@ -27,6 +27,7 @@ function main(): void {
     encryptionKey,
     webhookPolicy: config.webhookPolicy,
     envNotify: config.notify,
+    tokenOverlapSeconds: config.tokenOverlapSeconds,
   });
 
   if (config.bootstrapInvite) {

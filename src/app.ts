@@ -137,6 +137,61 @@ export function createBotApp(deps: AppDeps): express.Express {
     }
   });
 
+  // --- Self-service recovery via single-use owner-issued recovery code ---
+  app.post("/recover", express.json({ limit: "32kb" }), (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const ip = req.socket.remoteAddress || "unknown";
+    if (!registerLimiter.tryConsume(ip)) {
+      store.audit(null, "POST /recover", [], "rate_limited");
+      res.status(429).json({ error: "rate_limited", message: "Too many recovery attempts; retry later" });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const code = typeof body.code === "string" ? body.code : "";
+    if (!code.trim()) {
+      store.audit(null, "POST /recover", [], "unauthorized", "missing_code");
+      res.status(400).json({ error: "missing_code", message: "code is required" });
+      return;
+    }
+    if (
+      body.overlap_seconds !== undefined &&
+      (typeof body.overlap_seconds !== "number" || !Number.isInteger(body.overlap_seconds))
+    ) {
+      store.audit(null, "POST /recover", [], "error", "invalid_overlap");
+      res.status(400).json({ error: "invalid_overlap", message: "overlap_seconds must be an integer" });
+      return;
+    }
+    try {
+      const result = store.redeemRecoveryCode({
+        code,
+        botId: typeof body.bot_id === "string" ? body.bot_id : undefined,
+        revokeOthers: body.revoke_others === false ? false : true,
+        overlapSeconds: typeof body.overlap_seconds === "number" ? body.overlap_seconds : undefined,
+      });
+      res.locals.botId = result.bot_id;
+      const base = resolvePublicBaseUrl(config, req, store);
+      res.status(200).json({
+        ...result,
+        mcp_url: `${base}/mcp`,
+        events_url: `${base}/events`,
+      });
+    } catch (err) {
+      if (err instanceof RelayError) {
+        const auditStatus =
+          err.code === "invalid_recovery_code"
+            ? "unauthorized"
+            : err.code === "recovery_code_used" || err.code === "bot_id_mismatch" || err.code === "bot_revoked"
+              ? "forbidden"
+              : "error";
+        store.audit(err.botId ?? null, "POST /recover", [], auditStatus, err.code);
+        res.status(relayErrorStatus(err.code)).json({ error: err.code, message: err.message });
+        return;
+      }
+      console.error("recover failed:", err instanceof Error ? err.message : err);
+      res.status(500).json({ error: "internal_error", message: "Internal error" });
+    }
+  });
+
   // --- Bot bearer token authentication (checks env BOTS + active SQLite tokens) ---
   const requireBot = (req: Request, res: Response, next: NextFunction): void => {
     const token = extractBotToken(req.headers);
@@ -236,9 +291,22 @@ export function createBotApp(deps: AppDeps): express.Express {
     res.set("Cache-Control", "no-store");
     const botId = res.locals.botId as string;
     const body = (req.body ?? {}) as Record<string, unknown>;
+    if (
+      body.overlap_seconds !== undefined &&
+      (typeof body.overlap_seconds !== "number" || !Number.isInteger(body.overlap_seconds))
+    ) {
+      store.audit(botId, "POST /me/token/rotate", [], "error", "invalid_overlap");
+      res.status(400).json({ error: "invalid_overlap", message: "overlap_seconds must be an integer" });
+      return;
+    }
     const revokeOthers = body.revoke_others === true;
+    const overlapSeconds = typeof body.overlap_seconds === "number" ? body.overlap_seconds : undefined;
     try {
-      const rotated = store.rotateBotToken(botId, { revokeOthers, label: "self-rotated" });
+      const rotated = store.rotateBotToken(botId, {
+        revokeOthers,
+        overlapSeconds,
+        label: "self-rotated",
+      });
       res.json(rotated);
     } catch (err) {
       if (err instanceof RelayError) {

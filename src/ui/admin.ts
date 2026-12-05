@@ -319,6 +319,70 @@ export const ADMIN_JS = `(() => {
     openModal("Add Bot Manually", [form]);
   }
 
+  function openRecoveryCodesModal(bot) {
+    const countInput = el("input", { type: "number", min: "1", max: "20", value: "5", style: "width:100%" });
+    const replaceCheck = el("input", { type: "checkbox" });
+    replaceCheck.checked = true;
+    const errEl = el("div", { class: "err" });
+    const buttons = [el("button", { class: "primary", type: "submit" }, "Generate Codes")];
+    if (bot.recovery_codes_remaining > 0) {
+      buttons.push(
+        el("button", {
+          class: "danger",
+          type: "button",
+          onclick: async () => {
+            if (!confirm("Revoke all unused recovery codes for " + bot.id + "?")) return;
+            errEl.textContent = "";
+            try {
+              const res = await api("/api/admin/bots/" + encodeURIComponent(bot.id) + "/recovery-codes", { method: "DELETE" });
+              closeModal();
+              toast("Revoked " + res.revoked_count + " unused recovery code(s)");
+              await refresh();
+            } catch (err) {
+              errEl.textContent = err.message;
+            }
+          },
+        }, "Revoke All Unused"),
+      );
+    }
+
+    const form = el(
+      "form",
+      {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          errEl.textContent = "";
+          try {
+            const res = await api("/api/admin/bots/" + encodeURIComponent(bot.id) + "/recovery-codes", {
+              method: "POST",
+              body: {
+                count: Number(countInput.value) || 5,
+                replace_existing: replaceCheck.checked,
+              },
+            });
+            showSecretModal(
+              "Recovery Codes: " + bot.id,
+              "Save these single-use recovery codes in your password manager (e.g. Bitwarden) now. They are shown only once and stored only as SHA-256 hashes. Each code mints a new token for " + bot.id + " only.",
+              [
+                { label: "Recovery Codes (shown once)", value: res.codes.join("\\n") },
+                { label: "Recovery curl Example", value: res.curl_example },
+              ],
+            );
+            await refresh();
+          } catch (err) {
+            errEl.textContent = err.message;
+          }
+        },
+      },
+      el("p", { class: "muted" }, "Unused recovery codes remaining for " + bot.id + ": " + bot.recovery_codes_remaining),
+      el("div", { class: "field", style: "margin-bottom:0.75rem" }, el("label", null, "Number of codes (1–20)"), countInput),
+      el("label", { style: "display:flex;gap:0.4rem;align-items:center;margin-bottom:0.75rem" }, replaceCheck, "Replace existing unused codes"),
+      errEl,
+      el("div", { class: "row-actions" }, ...buttons),
+    );
+    openModal("Recovery Codes for " + bot.id, [form]);
+  }
+
   function renderEndpoints(srv) {
     $("version-badge").textContent = "v" + srv.version;
     $("logout-btn").style.display = srv.auth_method === "gateway" ? "none" : "";
@@ -347,6 +411,7 @@ export const ADMIN_JS = `(() => {
       ["MCP Endpoint", srv.mcp_url],
       ["SSE Push Stream", srv.events_url],
       ["Self-Register Endpoint", srv.register_url],
+      ["Recovery Endpoint", srv.recover_url],
     ];
     wrap.replaceChildren(
       ...items.map(([label, url]) =>
@@ -427,6 +492,13 @@ export const ADMIN_JS = `(() => {
             );
             actions.push(
               el("button", {
+                class: "small",
+                type: "button",
+                onclick: () => openRecoveryCodesModal(b),
+              }, "Recovery Codes"),
+            );
+            actions.push(
+              el("button", {
                 class: "small danger",
                 type: "button",
                 onclick: async () => {
@@ -468,7 +540,11 @@ export const ADMIN_JS = `(() => {
             null,
             el("strong", null, b.id),
             b.display_name ? el("div", { class: "muted" }, b.display_name) : null,
-            el("div", { class: "muted" }, b.source + " · " + b.active_tokens + " token(s)"),
+            el(
+              "div",
+              { class: "muted" },
+              b.source + " · " + b.active_tokens + " token(s)" + (b.source === "db" ? " · " + b.recovery_codes_remaining + " recovery code(s)" : ""),
+            ),
           ),
           el("td", null, statusPill, el("div", { class: "muted" }, "Seen: " + fmtTime(b.last_seen_at))),
           el("td", null, ssePill),
