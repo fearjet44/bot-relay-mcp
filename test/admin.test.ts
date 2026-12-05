@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { sha256 } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
+import { RelayStore } from "../src/store.ts";
 import { ADMIN_TOKEN, bearer, startSplitServer } from "./helpers.ts";
 
 describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () => {
@@ -148,7 +149,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
     }
   });
 
-  it("migrates a v1 SQLite database cleanly to v4 without losing existing messages or audit log", () => {
+  it("migrates a v1 SQLite database cleanly to v5 without losing existing messages or audit log", () => {
     const dir = mkdtempSync(join(tmpdir(), "bot-relay-migrate-"));
     const dbPath = join(dir, "relay.db");
     try {
@@ -170,17 +171,33 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 4);
+        assert.equal(ver.user_version, 5);
         const msg = upgraded.prepare("SELECT body FROM messages WHERE id = 'msg_1'").get() as { body: string };
         assert.equal(msg.body, "hello");
-        // v2 + v3 + v4 tables & columns exist
+        // v2 + v3 + v4 + v5 tables & columns exist
         assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='bots'").get());
         assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='invite_codes'").get());
         assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='recovery_codes'").get());
+        assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='thread_participants'").get());
         const botCols = upgraded.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
         assert.ok(botCols.some((c) => c.name === "webhook_consecutive_failures"));
-        const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string }[];
+        const threadCols = upgraded.prepare("PRAGMA table_info(threads)").all() as { name: string }[];
+        assert.ok(!threadCols.some((c) => c.name === "participant_a" || c.name === "participant_b"));
+        const msgCols = upgraded.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
+        assert.ok(!msgCols.some((c) => c.name === "recipient"));
+        const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string; pk: number }[];
         assert.ok(receiptCols.some((c) => c.name === "bounced_at"));
+        assert.ok(receiptCols.some((c) => c.name === "message_id" && c.pk > 0));
+        assert.ok(receiptCols.some((c) => c.name === "bot_id" && c.pk > 0));
+        const parts = upgraded
+          .prepare("SELECT participant_id FROM thread_participants WHERE thread_id = 'thr_1' ORDER BY participant_id ASC")
+          .all() as { participant_id: string }[];
+        assert.deepEqual(
+          parts.map((p) => p.participant_id),
+          ["a", "b"],
+        );
+        const rcpt = upgraded.prepare("SELECT bot_id FROM receipts WHERE message_id = 'msg_1'").get() as { bot_id: string };
+        assert.equal(rcpt.bot_id, "b");
       } finally {
         upgraded.close();
       }
@@ -189,7 +206,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
     }
   });
 
-  it("migrates a v2 SQLite database cleanly to v4 without losing existing bots, tokens, messages, or audit log", () => {
+  it("migrates a v2 SQLite database cleanly to v5 without losing existing bots, tokens, messages, or audit log", () => {
     const dir = mkdtempSync(join(tmpdir(), "bot-relay-migrate-v2-"));
     const dbPath = join(dir, "relay.db");
     try {
@@ -216,13 +233,14 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 4);
+        assert.equal(ver.user_version, 5);
         const tokenCols = upgraded.prepare("PRAGMA table_info(bot_tokens)").all() as { name: string }[];
         assert.ok(tokenCols.some((c) => c.name === "expires_at"), "bot_tokens.expires_at column should be added");
         const botCols = upgraded.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
         assert.ok(botCols.some((c) => c.name === "webhook_consecutive_failures"));
-        const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string }[];
+        const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string; pk: number }[];
         assert.ok(receiptCols.some((c) => c.name === "bounced_at"));
+        assert.ok(receiptCols.some((c) => c.name === "bot_id" && c.pk > 0));
         assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='recovery_codes'").get());
         const tok = upgraded.prepare("SELECT id, expires_at FROM bot_tokens WHERE id = 'tok_v2'").get() as {
           id: string;
@@ -234,6 +252,13 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
         assert.equal(msg.body, "still here");
         const audit = upgraded.prepare("SELECT tool FROM audit_log WHERE bot_id = 'bot-v2'").get() as { tool: string };
         assert.equal(audit.tool, "post_message");
+        const parts = upgraded
+          .prepare("SELECT participant_id FROM thread_participants WHERE thread_id = 'thr_v2' ORDER BY participant_id ASC")
+          .all() as { participant_id: string }[];
+        assert.deepEqual(
+          parts.map((p) => p.participant_id),
+          ["bot-v2", "peer"],
+        );
       } finally {
         upgraded.close();
       }
@@ -242,7 +267,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
     }
   });
 
-  it("migrates a v3 SQLite database cleanly to v4 without losing existing bots, tokens, recovery codes, or messages", () => {
+  it("migrates a v3 SQLite database cleanly to v5 without losing existing bots, tokens, recovery codes, or messages", () => {
     const dir = mkdtempSync(join(tmpdir(), "bot-relay-migrate-v3-"));
     const dbPath = join(dir, "relay.db");
     try {
@@ -271,11 +296,12 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 4);
+        assert.equal(ver.user_version, 5);
         const botCols = upgraded.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
         assert.ok(botCols.some((c) => c.name === "webhook_consecutive_failures"));
-        const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string }[];
+        const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string; pk: number }[];
         assert.ok(receiptCols.some((c) => c.name === "bounced_at"));
+        assert.ok(receiptCols.some((c) => c.name === "bot_id" && c.pk > 0));
 
         const bot = upgraded.prepare("SELECT webhook_consecutive_failures FROM bots WHERE id = 'bot-v3'").get() as {
           webhook_consecutive_failures: number;
@@ -287,14 +313,105 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
         assert.equal(tok.expires_at, "2026-02-01T00:00:00Z");
         const rc = upgraded.prepare("SELECT id FROM recovery_codes WHERE id = 'rc_v3'").get() as { id: string };
         assert.equal(rc.id, "rc_v3");
-        const rcpt = upgraded.prepare("SELECT bounced_at FROM receipts WHERE message_id = 'msg_v3'").get() as {
+        const rcpt = upgraded.prepare("SELECT bot_id, bounced_at FROM receipts WHERE message_id = 'msg_v3'").get() as {
+          bot_id: string;
           bounced_at: string | null;
         };
+        assert.equal(rcpt.bot_id, "peer");
         assert.equal(rcpt.bounced_at, null);
         const msg = upgraded.prepare("SELECT body FROM messages WHERE id = 'msg_v3'").get() as { body: string };
         assert.equal(msg.body, "v3 payload");
         const audit = upgraded.prepare("SELECT tool FROM audit_log WHERE bot_id = 'bot-v3'").get() as { tool: string };
         assert.equal(audit.tool, "post_message");
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("migrates a v4 SQLite database to v5 preserving 1:1 threads, receipts, bounced_at, and supporting group threads", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bot-relay-migrate-v4-"));
+    const dbPath = join(dir, "relay.db");
+    try {
+      const v4 = new DatabaseSync(dbPath);
+      v4.exec(`
+        CREATE TABLE threads (id TEXT PRIMARY KEY, subject TEXT, participant_a TEXT NOT NULL, participant_b TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, last_message_at TEXT NOT NULL);
+        CREATE INDEX threads_a ON threads(participant_a, last_message_at);
+        CREATE INDEX threads_b ON threads(participant_b, last_message_at);
+        CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, thread_id TEXT NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL, subject TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE INDEX messages_recipient ON messages(recipient, seq);
+        CREATE TABLE receipts (message_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, read_at TEXT, acked_at TEXT, bounced_at TEXT);
+        CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, bot_id TEXT, tool TEXT NOT NULL, message_ids TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL, detail TEXT);
+        CREATE TABLE bots (id TEXT PRIMARY KEY, display_name TEXT, created_at TEXT NOT NULL, last_seen_at TEXT, revoked_at TEXT, webhook_url TEXT, webhook_secret_enc TEXT, webhook_enabled INTEGER NOT NULL DEFAULT 1, webhook_last_status TEXT, webhook_last_at TEXT, webhook_consecutive_failures INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE bot_tokens (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, label TEXT, created_at TEXT NOT NULL, expires_at TEXT, revoked_at TEXT, last_used_at TEXT);
+        CREATE TABLE recovery_codes (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, code_hash TEXT NOT NULL UNIQUE, code_prefix TEXT NOT NULL, created_at TEXT NOT NULL, used_at TEXT, revoked_at TEXT);
+        CREATE TABLE invite_codes (id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, code_prefix TEXT NOT NULL, bot_id TEXT, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, expires_at TEXT, created_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT);
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+        INSERT INTO bots (id, display_name, created_at) VALUES ('bot-a', 'Bot A', '2026-01-01T00:00:00Z');
+        INSERT INTO bots (id, display_name, created_at) VALUES ('bot-b', 'Bot B', '2026-01-01T00:00:00Z');
+        INSERT INTO bots (id, display_name, created_at) VALUES ('bot-c', 'Bot C', '2026-01-01T00:00:00Z');
+        INSERT INTO threads VALUES ('thr_v4_1', 'One-to-One', 'bot-a', 'bot-b', 'bot-a', '2026-01-01T00:00:00Z', '2026-01-01T00:02:00Z');
+        INSERT INTO messages (id, thread_id, sender, recipient, subject, body, created_at) VALUES ('msg_v4_1', 'thr_v4_1', 'bot-a', 'bot-b', 'One-to-One', 'acked message', '2026-01-01T00:00:00Z');
+        INSERT INTO receipts VALUES ('msg_v4_1', 'bot-b', '2026-01-01T00:01:00Z', '2026-01-01T00:01:30Z', NULL);
+        INSERT INTO messages (id, thread_id, sender, recipient, subject, body, created_at) VALUES ('msg_v4_2', 'thr_v4_1', 'bot-a', 'bot-b', NULL, 'unread message', '2026-01-01T00:02:00Z');
+        INSERT INTO receipts VALUES ('msg_v4_2', 'bot-b', NULL, NULL, NULL);
+        INSERT INTO threads VALUES ('thr_v4_bounced', 'Bounced', 'bot-a', 'deleted-bot', 'bot-a', '2026-01-01T00:03:00Z', '2026-01-01T00:04:00Z');
+        INSERT INTO messages (id, thread_id, sender, recipient, subject, body, created_at) VALUES ('msg_v4_3', 'thr_v4_bounced', 'bot-a', 'deleted-bot', 'Bounced', 'missed', '2026-01-01T00:03:00Z');
+        INSERT INTO receipts VALUES ('msg_v4_3', 'deleted-bot', NULL, NULL, '2026-01-01T00:04:00Z');
+        INSERT INTO messages (id, thread_id, sender, recipient, subject, body, created_at) VALUES ('msg_v4_bounce', 'thr_v4_bounced', 'relay', 'bot-a', 'Undeliverable: Bounced', 'bounced notice', '2026-01-01T00:04:00Z');
+        INSERT INTO receipts VALUES ('msg_v4_bounce', 'bot-a', NULL, NULL, NULL);
+        PRAGMA user_version = 4;
+      `);
+      v4.close();
+
+      const upgraded = openDatabase(dbPath);
+      try {
+        const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
+        assert.equal(ver.user_version, 5);
+
+        const store = new RelayStore(upgraded, [], { maxBodyBytes: 65536, maxSubjectChars: 200 });
+
+        // Migrated 1:1 threads expose both peer and participants; relay is NOT added as a thread participant
+        const threadsB = store.listThreads("bot-b", {});
+        assert.equal(threadsB.threads.length, 1);
+        assert.equal(threadsB.threads[0]!.thread_id, "thr_v4_1");
+        assert.equal(threadsB.threads[0]!.peer, "bot-a");
+        assert.deepEqual(threadsB.threads[0]!.participants, ["bot-a", "bot-b"]);
+        assert.equal(threadsB.threads[0]!.message_count, 2);
+        assert.equal(threadsB.threads[0]!.unread_count, 1);
+
+        const bouncedParts = upgraded
+          .prepare("SELECT participant_id FROM thread_participants WHERE thread_id = 'thr_v4_bounced' ORDER BY participant_id ASC")
+          .all() as { participant_id: string }[];
+        assert.deepEqual(
+          bouncedParts.map((p) => p.participant_id),
+          ["bot-a", "deleted-bot"],
+        );
+
+        // Migrated receipts preserve read_at, acked_at, and bounced_at
+        const hist = store.readMessages("bot-a", { unread_only: false, thread_id: "thr_v4_1" });
+        assert.equal(hist.messages.length, 2);
+        assert.equal(hist.messages[0]!.read_at, "2026-01-01T00:01:00Z");
+        assert.equal(hist.messages[0]!.acked_at, "2026-01-01T00:01:30Z");
+        assert.deepEqual(hist.messages[0]!.recipients, ["bot-b"]);
+
+        const bouncedHist = store.readMessages("bot-a", { unread_only: false, thread_id: "thr_v4_bounced" });
+        assert.equal(bouncedHist.messages[0]!.bounced_at, "2026-01-01T00:04:00Z");
+
+        // Replying in a migrated 1:1 thread works both with explicit `to` and with `to` omitted
+        const r1 = store.postMessage("bot-b", { to: "bot-a", thread_id: "thr_v4_1", body: "explicit reply" });
+        assert.deepEqual(r1.recipients, ["bot-a"]);
+        const r2 = store.postMessage("bot-a", { thread_id: "thr_v4_1", body: "implicit reply" });
+        assert.deepEqual(r2.recipients, ["bot-b"]);
+
+        // Creating a new 3-way group thread works on the migrated DB
+        const grp = store.postMessage("bot-a", { to: ["bot-b", "bot-c"], subject: "Group", body: "hello both" });
+        assert.deepEqual(grp.recipients, ["bot-b", "bot-c"]);
+        const threadsC = store.listThreads("bot-c", {});
+        assert.equal(threadsC.threads[0]!.peer, null);
+        assert.deepEqual(threadsC.threads[0]!.participants, ["bot-a", "bot-b", "bot-c"]);
       } finally {
         upgraded.close();
       }

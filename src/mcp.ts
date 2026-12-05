@@ -82,10 +82,15 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
     {
       title: "Post message",
       description:
-        "Sends a message to another bot. The sender is always you (derived from your credentials). " +
-        "Omit thread_id to start a new thread; pass a thread_id from an earlier message to reply in it.",
+        "Sends a message to one bot or a list of bots (group thread). The sender is always you (derived from your credentials). " +
+        "Omit thread_id to start a new thread; pass thread_id from an earlier message to reply in it (omit `to` to reply to all other active thread participants).",
       inputSchema: {
-        to: z.string().describe("Recipient bot id (see list_peers)"),
+        to: z
+          .union([z.string(), z.array(z.string())])
+          .optional()
+          .describe(
+            "Recipient bot id (1:1) or array of recipient bot ids (group thread). Optional when replying to an existing thread_id (defaults to all other active participants).",
+          ),
         body: z.string().describe("Message text (UTF-8, size-capped)"),
         subject: z.string().optional().describe("Optional short subject"),
         thread_id: z.string().optional().describe("Existing thread to reply in"),
@@ -95,21 +100,26 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
     (args) =>
       invoke(ctx, "post_message", () => {
         const posted = ctx.store.postMessage(ctx.botId, args);
-        const eventMeta = {
-          seq: posted.seq,
-          message_id: posted.message_id,
-          thread_id: posted.thread_id,
-          from: ctx.botId,
-          to: args.to.trim(),
-          subject: args.subject?.trim() || null,
-          created_at: posted.created_at,
-        };
-        ctx.events?.publish(eventMeta);
-        ctx.notifier?.messagePosted(eventMeta);
+        const subject = args.subject?.trim() || null;
+        for (const recipient of posted.recipients) {
+          const eventMeta = {
+            seq: posted.seq,
+            message_id: posted.message_id,
+            thread_id: posted.thread_id,
+            from: ctx.botId,
+            to: recipient,
+            recipients: posted.recipients,
+            subject,
+            created_at: posted.created_at,
+          };
+          ctx.events?.publish(eventMeta);
+          ctx.notifier?.messagePosted(eventMeta);
+        }
         return {
           result: {
             message_id: posted.message_id,
             thread_id: posted.thread_id,
+            recipients: posted.recipients,
             created_at: posted.created_at,
           },
           messageIds: [posted.message_id],
@@ -124,7 +134,7 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
       description:
         "Reads messages you received or sent. By default returns only unread messages addressed to you, oldest first. " +
         "With unread_only=false it includes your sent messages too (most recent `limit`, or everything after `since`, " +
-        "oldest first). Reading does not change state unless mark_read=true. read_at/acked_at are the recipient's receipts.",
+        "oldest first). Reading does not change state unless mark_read=true. Returns `recipients` and per-recipient `receipts` (read_at/acked_at).",
       inputSchema: {
         unread_only: z.boolean().optional().describe("Only unread messages addressed to you (default true)"),
         since: z.string().optional().describe("ISO-8601 timestamp; only messages created after it"),
@@ -145,7 +155,8 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
     "list_threads",
     {
       title: "List threads",
-      description: "Lists threads you participate in, most recently active first, with unread counts.",
+      description:
+        "Lists 1:1 and group threads you participate in, most recently active first, with participants (and peer for 1:1), message counts, and unread counts.",
       inputSchema: {
         limit: z.number().int().optional().describe(`Max threads (default 20, max ${MAX_READ_LIMIT})`),
         since: z.string().optional().describe("ISO-8601 timestamp; only threads active after it"),

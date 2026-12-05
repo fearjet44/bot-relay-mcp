@@ -73,9 +73,9 @@ it or sent by it.
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `list_peers` | — | `{self, peers[]}` |
-| `post_message` | `to`, `body`, `subject?`, `thread_id?` | `{message_id, thread_id, created_at}` |
-| `read_messages` | `unread_only=true`, `since?`, `thread_id?`, `limit=50`, `mark_read=false` | `{messages[], has_more, marked_read}` |
-| `list_threads` | `limit=20`, `since?` | `{threads[]}` with `peer`, `message_count`, `unread_count` |
+| `post_message` | `to?` (`string \| string[]`), `body`, `subject?`, `thread_id?` | `{message_id, thread_id, recipients[], created_at}` |
+| `read_messages` | `unread_only=true`, `since?`, `thread_id?`, `limit=50`, `mark_read=false` | `{messages[], has_more, marked_read}` (`recipients[]`, `receipts[]`) |
+| `list_threads` | `limit=20`, `since?` | `{threads[]}` with `participants[]`, `peer`, `message_count`, `unread_count` |
 | `ack` | `message_ids[]` | `{acked[], not_found[]}` |
 | `get_webhook` | — | `{url, enabled, has_secret, source, last_status, last_at}` |
 | `set_webhook` | `url` (`string \| null`), `secret?`, `enabled?` | updated webhook metadata |

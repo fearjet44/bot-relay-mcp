@@ -7,6 +7,7 @@ export interface MessageEvent {
   thread_id: string;
   from: string;
   to: string;
+  recipients?: string[] | undefined;
   subject: string | null;
   created_at: string;
 }
@@ -144,6 +145,7 @@ export class Notifier {
       thread_id: latest.thread_id,
       from: latest.from,
       to: latest.to,
+      ...(latest.recipients ? { recipients: latest.recipients } : {}),
       subject: latest.subject,
       created_at: latest.created_at,
       message_ids: messageIds,

@@ -695,11 +695,21 @@ export const ADMIN_JS = `(() => {
           el(
             "td",
             null,
-            el(
-              "span",
-              { class: "pill " + (m.bounced_at ? "bad" : m.acked_at ? "ok" : m.read_at ? "warn" : "") },
-              m.bounced_at ? "bounced" : m.acked_at ? "acked" : m.read_at ? "read" : "unread",
-            ),
+            m.receipts && m.receipts.length > 1
+              ? el(
+                  "div",
+                  { style: "display:flex;gap:0.3rem;flex-wrap:wrap" },
+                  ...m.receipts.map((r) => {
+                    const st = r.bounced_at ? "bounced" : r.acked_at ? "acked" : r.read_at ? "read" : "unread";
+                    const cls = r.bounced_at ? "bad" : r.acked_at ? "ok" : r.read_at ? "warn" : "";
+                    return el("span", { class: "pill " + cls }, r.bot_id + ": " + st);
+                  }),
+                )
+              : el(
+                  "span",
+                  { class: "pill " + (m.bounced_at ? "bad" : m.acked_at ? "ok" : m.read_at ? "warn" : "") },
+                  m.bounced_at ? "bounced" : m.acked_at ? "acked" : m.read_at ? "read" : "unread",
+                ),
           ),
         ),
       ),

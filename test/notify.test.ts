@@ -138,6 +138,7 @@ describe("push notifications", () => {
         thread_id: posted.thread_id,
         from: "chief-of-staff",
         to: "abjets-company",
+        recipients: ["abjets-company"],
         subject: "Tail N123AB",
         created_at: posted.created_at,
         message_ids: [posted.message_id],

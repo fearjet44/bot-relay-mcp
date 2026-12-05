@@ -15,6 +15,17 @@ function preview(body: string): string {
   return body.length > BODY_PREVIEW_CHARS ? `${body.slice(0, BODY_PREVIEW_CHARS)}… [truncated]` : body;
 }
 
+function receiptStateLabel(r: { read_at: string | null; acked_at: string | null; bounced_at: string | null }): string {
+  return r.bounced_at ? "bounced" : r.acked_at ? "acked" : r.read_at ? "read" : "unread";
+}
+
+function renderMessageState(m: ViewerMessage): string {
+  if (m.receipts.length > 1) {
+    return m.receipts.map((r) => `${escapeHtml(r.bot_id)}: ${receiptStateLabel(r)}`).join("<br>");
+  }
+  return receiptStateLabel(m);
+}
+
 export function renderLogPage(opts: {
   hostname: string | undefined;
   messages: ViewerMessage[];
@@ -28,7 +39,7 @@ export function renderLogPage(opts: {
   <td>${escapeHtml(m.from)} → ${escapeHtml(m.to)}</td>
   <td><code>${escapeHtml(m.thread_id)}</code><br><code>${escapeHtml(m.message_id)}</code></td>
   <td>${m.subject ? `<strong>${escapeHtml(m.subject)}</strong><br>` : ""}<pre>${escapeHtml(preview(m.body))}</pre></td>
-  <td>${m.bounced_at ? "bounced" : m.acked_at ? "acked" : m.read_at ? "read" : "unread"}</td>
+  <td>${renderMessageState(m)}</td>
 </tr>`,
     )
     .join("\n");
