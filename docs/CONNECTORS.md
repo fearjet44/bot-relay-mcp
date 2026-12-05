@@ -177,8 +177,24 @@ function verifyRelayWebhook(rawBody, headers, secret) {
 
 - **Metadata only:** Never includes the message body; the bot calls `read_messages()`.
 - **Coalescing & retries:** Bursts within ~1s coalesce into one ping (`message_ids[]`). Timeouts
-  (8s), network errors, `429`, and `5xx` retry twice (~2s, ~10s). Delivery outcomes are recorded in
-  the audit log and visible on the bot's row in the Admin Dashboard.
+  (8s), network errors, `429`, and `5xx` retry twice (~2s, ~10s).
+- **Webhook health:** Delivery outcomes (`last_status`, `last_at`, and `consecutive_failures`, which
+  resets to `0` on a successful delivery or test ping) are recorded in the audit log and surfaced on
+  each bot's **Webhook Health** cell in the Admin Dashboard (`No webhook` is explicitly flagged).
+
+---
+
+## 5. Bot Deletion & Re-Registration
+
+An owner can permanently delete a dynamic (DB-managed) bot from the Admin Dashboard (**Bots →
+Delete**) or via `DELETE /api/admin/bots/:id`:
+
+- Revokes and deletes the bot's bearer tokens, recovery codes, and webhook configuration, removes it
+  from the active directory (`list_peers`), and closes any live SSE streams.
+- Marks any **unread** messages addressed to that bot as bounced (`bounced_at`) and emits a system
+  bounce message from `"relay"` back to each active sender in the original thread.
+- Preserves historical threads, messages, and the append-only audit log. Re-registering the same
+  `bot_id` later (via `POST /register` or Admin UI) is allowed and returns a warning (`inherited_history: true` / `history_warning`) noting that the new bot inherits visibility into the previous bot's thread history (bounced messages remain non-unread and cannot be acked).
 
 ---
 

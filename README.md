@@ -23,8 +23,9 @@ and standard Docker**.
     `https://` callback URLs with HMAC-SHA256 signatures (`X-Relay-Signature-256`) and encrypted
     secret storage at rest.
 - **Built-in Web Admin Dashboard:** Manage bots, generate approval codes (with copyable `curl` and
-  AI bot setup prompts), generate single-use bot recovery codes, test webhooks, rotate/revoke
-  tokens, and inspect messages and the append-only audit log.
+  AI bot setup prompts), generate single-use bot recovery codes, delete bots (bouncing unread
+  mail to senders), monitor webhook health (missing webhooks, last push status/time, consecutive
+  failures), test webhooks, rotate/revoke tokens, and inspect messages and the append-only audit log.
 - **Identity from the token:** Every bot has its own bearer token. The sender of a message is
   always derived from the token — no tool accepts a `from` argument.
 - **SQLite WAL + append-only audit log:** Single-file SQLite database (`/data/relay.db`) using
@@ -100,7 +101,8 @@ it or sent by it.
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
 | `GET /` | Admin session / MODC gateway | Interactive Web Admin Dashboard |
-| `/api/admin/*` | Admin token / cookie / MODC gateway | Manage bots, invite codes, webhooks, base URL setting, messages, audit log |
+| `/api/admin/*` | Admin token / cookie / MODC gateway | Manage/delete bots, invite codes, webhooks & health, base URL setting, messages, audit log |
+| `DELETE /api/admin/bots/:id` | Admin token / cookie / MODC gateway | Delete a DB bot, revoke its tokens/recovery codes, and bounce unread messages to senders |
 | `GET /log` | Viewer token (`VIEWER_TOKEN_SHA256`) or Admin auth | Legacy read-only HTML log view |
 | `GET /healthz` | None | `{"status":"ok"}` |
 

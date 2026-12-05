@@ -148,7 +148,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
     }
   });
 
-  it("migrates a v1 SQLite database cleanly to v3 without losing existing messages or audit log", () => {
+  it("migrates a v1 SQLite database cleanly to v4 without losing existing messages or audit log", () => {
     const dir = mkdtempSync(join(tmpdir(), "bot-relay-migrate-"));
     const dbPath = join(dir, "relay.db");
     try {
@@ -170,13 +170,17 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 3);
+        assert.equal(ver.user_version, 4);
         const msg = upgraded.prepare("SELECT body FROM messages WHERE id = 'msg_1'").get() as { body: string };
         assert.equal(msg.body, "hello");
-        // v2 + v3 tables exist
+        // v2 + v3 + v4 tables & columns exist
         assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='bots'").get());
         assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='invite_codes'").get());
         assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='recovery_codes'").get());
+        const botCols = upgraded.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
+        assert.ok(botCols.some((c) => c.name === "webhook_consecutive_failures"));
+        const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string }[];
+        assert.ok(receiptCols.some((c) => c.name === "bounced_at"));
       } finally {
         upgraded.close();
       }
@@ -185,7 +189,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
     }
   });
 
-  it("migrates a v2 SQLite database cleanly to v3 without losing existing bots, tokens, messages, or audit log", () => {
+  it("migrates a v2 SQLite database cleanly to v4 without losing existing bots, tokens, messages, or audit log", () => {
     const dir = mkdtempSync(join(tmpdir(), "bot-relay-migrate-v2-"));
     const dbPath = join(dir, "relay.db");
     try {
@@ -212,9 +216,13 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 3);
+        assert.equal(ver.user_version, 4);
         const tokenCols = upgraded.prepare("PRAGMA table_info(bot_tokens)").all() as { name: string }[];
         assert.ok(tokenCols.some((c) => c.name === "expires_at"), "bot_tokens.expires_at column should be added");
+        const botCols = upgraded.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
+        assert.ok(botCols.some((c) => c.name === "webhook_consecutive_failures"));
+        const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string }[];
+        assert.ok(receiptCols.some((c) => c.name === "bounced_at"));
         assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='recovery_codes'").get());
         const tok = upgraded.prepare("SELECT id, expires_at FROM bot_tokens WHERE id = 'tok_v2'").get() as {
           id: string;
@@ -225,6 +233,67 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
         const msg = upgraded.prepare("SELECT body FROM messages WHERE id = 'msg_v2'").get() as { body: string };
         assert.equal(msg.body, "still here");
         const audit = upgraded.prepare("SELECT tool FROM audit_log WHERE bot_id = 'bot-v2'").get() as { tool: string };
+        assert.equal(audit.tool, "post_message");
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("migrates a v3 SQLite database cleanly to v4 without losing existing bots, tokens, recovery codes, or messages", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bot-relay-migrate-v3-"));
+    const dbPath = join(dir, "relay.db");
+    try {
+      const v3 = new DatabaseSync(dbPath);
+      v3.exec(`
+        CREATE TABLE threads (id TEXT PRIMARY KEY, subject TEXT, participant_a TEXT NOT NULL, participant_b TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, last_message_at TEXT NOT NULL);
+        CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, thread_id TEXT NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL, subject TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE receipts (message_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, read_at TEXT, acked_at TEXT);
+        CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, bot_id TEXT, tool TEXT NOT NULL, message_ids TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL, detail TEXT);
+        CREATE TABLE bots (id TEXT PRIMARY KEY, display_name TEXT, created_at TEXT NOT NULL, last_seen_at TEXT, revoked_at TEXT, webhook_url TEXT, webhook_secret_enc TEXT, webhook_enabled INTEGER NOT NULL DEFAULT 1, webhook_last_status TEXT, webhook_last_at TEXT);
+        CREATE TABLE bot_tokens (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, label TEXT, created_at TEXT NOT NULL, expires_at TEXT, revoked_at TEXT, last_used_at TEXT);
+        CREATE TABLE recovery_codes (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, code_hash TEXT NOT NULL UNIQUE, code_prefix TEXT NOT NULL, created_at TEXT NOT NULL, used_at TEXT, revoked_at TEXT);
+        CREATE TABLE invite_codes (id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, code_prefix TEXT NOT NULL, bot_id TEXT, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, expires_at TEXT, created_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT);
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+        INSERT INTO bots (id, display_name, created_at) VALUES ('bot-v3', 'V3 Bot', '2026-01-01T00:00:00Z');
+        INSERT INTO bot_tokens (id, bot_id, token_hash, label, created_at, expires_at) VALUES ('tok_v3', 'bot-v3', '${sha256("relay_v3-legacy-token").toString("hex")}', 'legacy', '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z');
+        INSERT INTO recovery_codes (id, bot_id, code_hash, code_prefix, created_at) VALUES ('rc_v3', 'bot-v3', '${sha256("rec_v3-code").toString("hex")}', 'rec_v3-c', '2026-01-01T00:00:00Z');
+        INSERT INTO threads VALUES ('thr_v3', 'Subject', 'bot-v3', 'peer', 'bot-v3', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO messages (id, thread_id, sender, recipient, subject, body, created_at) VALUES ('msg_v3', 'thr_v3', 'bot-v3', 'peer', 'Subject', 'v3 payload', '2026-01-01T00:00:00Z');
+        INSERT INTO receipts VALUES ('msg_v3', 'peer', NULL, NULL);
+        INSERT INTO audit_log (ts, bot_id, tool, message_ids, status) VALUES ('2026-01-01T00:00:00Z', 'bot-v3', 'post_message', '["msg_v3"]', 'ok');
+        PRAGMA user_version = 3;
+      `);
+      v3.close();
+
+      const upgraded = openDatabase(dbPath);
+      try {
+        const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
+        assert.equal(ver.user_version, 4);
+        const botCols = upgraded.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
+        assert.ok(botCols.some((c) => c.name === "webhook_consecutive_failures"));
+        const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string }[];
+        assert.ok(receiptCols.some((c) => c.name === "bounced_at"));
+
+        const bot = upgraded.prepare("SELECT webhook_consecutive_failures FROM bots WHERE id = 'bot-v3'").get() as {
+          webhook_consecutive_failures: number;
+        };
+        assert.equal(bot.webhook_consecutive_failures, 0);
+        const tok = upgraded.prepare("SELECT expires_at FROM bot_tokens WHERE id = 'tok_v3'").get() as {
+          expires_at: string | null;
+        };
+        assert.equal(tok.expires_at, "2026-02-01T00:00:00Z");
+        const rc = upgraded.prepare("SELECT id FROM recovery_codes WHERE id = 'rc_v3'").get() as { id: string };
+        assert.equal(rc.id, "rc_v3");
+        const rcpt = upgraded.prepare("SELECT bounced_at FROM receipts WHERE message_id = 'msg_v3'").get() as {
+          bounced_at: string | null;
+        };
+        assert.equal(rcpt.bounced_at, null);
+        const msg = upgraded.prepare("SELECT body FROM messages WHERE id = 'msg_v3'").get() as { body: string };
+        assert.equal(msg.body, "v3 payload");
+        const audit = upgraded.prepare("SELECT tool FROM audit_log WHERE bot_id = 'bot-v3'").get() as { tool: string };
         assert.equal(audit.tool, "post_message");
       } finally {
         upgraded.close();
@@ -276,6 +345,9 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const js = await (await fetch(`${s.adminUrl}/assets/admin.js`)).text();
       assert.match(js, /openRecoveryCodesModal/);
       assert.match(js, /Recovery Endpoint/);
+      assert.match(js, /openDeleteBotModal/);
+      assert.match(js, /No webhook/);
+      assert.match(js, /Consecutive failures/);
 
       // Invalid URLs are rejected without modifying stored setting
       for (const bad of ["not-a-url", "ftp://host:8780", "http://user:pw@host:8780", "http://host:8780?foo=1"]) {
