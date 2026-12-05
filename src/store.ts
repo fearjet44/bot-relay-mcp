@@ -35,19 +35,29 @@ export interface RelayStoreOptions {
   tokenOverlapSeconds?: number | undefined;
 }
 
+export interface RecipientReceipt {
+  bot_id: string;
+  read_at: string | null;
+  acked_at: string | null;
+  bounced_at: string | null;
+}
+
 export interface MessageView {
   message_id: string;
   thread_id: string;
   from: string;
+  /** Comma-joined recipients (identical to the single bot id for 1:1 messages). */
   to: string;
+  recipients: string[];
   subject: string | null;
   body: string;
   created_at: string;
   direction: "incoming" | "outgoing";
-  /** When the recipient marked it read / acked it / bounced on deletion (for outgoing: the peer's receipt). */
+  /** Incoming: caller's receipt; outgoing: aggregate across non-bounced recipients (same as peer receipt in 1:1). */
   read_at: string | null;
   acked_at: string | null;
   bounced_at: string | null;
+  receipts: RecipientReceipt[];
 }
 
 export interface MessageMeta {
@@ -56,6 +66,7 @@ export interface MessageMeta {
   thread_id: string;
   from: string;
   to: string;
+  recipients: string[];
   subject: string | null;
   created_at: string;
 }
@@ -63,7 +74,9 @@ export interface MessageMeta {
 export interface ThreadView {
   thread_id: string;
   subject: string | null;
-  peer: string;
+  /** For 1:1 threads, the other participant; null for 3+ participant group threads. */
+  peer: string | null;
+  participants: string[];
   created_by: string;
   created_at: string;
   last_message_at: string;
@@ -88,12 +101,14 @@ export interface ViewerMessage {
   thread_id: string;
   from: string;
   to: string;
+  recipients: string[];
   subject: string | null;
   body: string;
   created_at: string;
   read_at: string | null;
   acked_at: string | null;
   bounced_at: string | null;
+  receipts: RecipientReceipt[];
 }
 
 export interface WebhookInfo {
@@ -186,20 +201,14 @@ interface MessageRow {
   id: string;
   thread_id: string;
   sender: string;
-  recipient: string;
   subject: string | null;
   body: string;
   created_at: string;
-  read_at: string | null;
-  acked_at: string | null;
-  bounced_at: string | null;
 }
 
 interface ThreadRow {
   id: string;
   subject: string | null;
-  participant_a: string;
-  participant_b: string;
   created_by: string;
   created_at: string;
   last_message_at: string;
@@ -245,6 +254,7 @@ interface RecoveryCodeRow {
 
 export const MAX_READ_LIMIT = 200;
 export const MAX_ACK_IDS = 200;
+export const MAX_THREAD_PARTICIPANTS = 50;
 export const DEFAULT_TOKEN_OVERLAP_SECONDS = 300;
 export const MAX_TOKEN_OVERLAP_SECONDS = 86400;
 export const DEFAULT_RECOVERY_CODE_COUNT = 5;
@@ -253,6 +263,60 @@ export const SYSTEM_SENDER_ID = "relay";
 const RESERVED_BOT_IDS = new Set([SYSTEM_SENDER_ID]);
 const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const LAST_SEEN_THROTTLE_MS = 60_000;
+
+function normalizeRecipients(to: string | string[] | undefined, me: string): string[] | undefined {
+  if (to === undefined) return undefined;
+  const raw = Array.isArray(to) ? to : [to];
+  if (raw.length === 0) {
+    throw new RelayError("invalid_recipient", "at least one recipient is required");
+  }
+  const trimmed = raw.map((item) => item.trim());
+  if (trimmed.some((item) => item.length === 0)) {
+    throw new RelayError("invalid_recipient", "recipient must not be empty");
+  }
+  const unique = [...new Set(trimmed)].sort();
+  if (unique.includes(me)) {
+    throw new RelayError("invalid_recipient", "cannot send a message to yourself");
+  }
+  if (unique.length > MAX_THREAD_PARTICIPANTS - 1) {
+    throw new RelayError(
+      "too_many_recipients",
+      `at most ${MAX_THREAD_PARTICIPANTS - 1} recipients per message`,
+    );
+  }
+  return unique;
+}
+
+function maxIsoTimestamp(values: (string | null)[]): string | null {
+  let latest: string | null = null;
+  for (const val of values) {
+    if (val !== null && (latest === null || val > latest)) latest = val;
+  }
+  return latest;
+}
+
+function summarizeReceipts(rcpts: RecipientReceipt[]): {
+  read_at: string | null;
+  acked_at: string | null;
+  bounced_at: string | null;
+} {
+  if (rcpts.length === 0) return { read_at: null, acked_at: null, bounced_at: null };
+  if (rcpts.length === 1) {
+    return { read_at: rcpts[0]!.read_at, acked_at: rcpts[0]!.acked_at, bounced_at: rcpts[0]!.bounced_at };
+  }
+  const allBounced = rcpts.every((r) => r.bounced_at !== null);
+  const bouncedAt = allBounced ? maxIsoTimestamp(rcpts.map((r) => r.bounced_at)) : null;
+  const active = rcpts.filter((r) => r.bounced_at === null);
+  const readAt =
+    active.length > 0 && active.every((r) => r.read_at !== null)
+      ? maxIsoTimestamp(active.map((r) => r.read_at))
+      : null;
+  const ackedAt =
+    active.length > 0 && active.every((r) => r.acked_at !== null)
+      ? maxIsoTimestamp(active.map((r) => r.acked_at))
+      : null;
+  return { read_at: readAt, acked_at: ackedAt, bounced_at: bouncedAt };
+}
 
 function validateValidBotId(id: string): void {
   if (!BOT_ID_RE.test(id)) {
@@ -345,8 +409,16 @@ export class RelayStore {
 
   private hasHistoryForBot(botId: string): boolean {
     return (
-      this.db.prepare("SELECT 1 FROM messages WHERE sender = ? OR recipient = ? LIMIT 1").get(botId, botId) !==
-      undefined
+      this.db
+        .prepare(
+          `SELECT 1 FROM messages WHERE sender = ?
+           UNION ALL
+           SELECT 1 FROM receipts WHERE bot_id = ?
+           UNION ALL
+           SELECT 1 FROM thread_participants WHERE participant_id = ?
+           LIMIT 1`,
+        )
+        .get(botId, botId, botId) !== undefined
     );
   }
 
@@ -413,11 +485,19 @@ export class RelayStore {
 
   postMessage(
     me: string,
-    input: { to: string; body: string; subject?: string | undefined; thread_id?: string | undefined },
-  ): { seq: number; message_id: string; thread_id: string; created_at: string } {
-    const to = input.to.trim();
-    if (!this.isBotActive(to)) throw new RelayError("unknown_recipient", `unknown recipient "${to}"; call list_peers`);
-    if (to === me) throw new RelayError("invalid_recipient", "cannot send a message to yourself");
+    input: { to?: string | string[] | undefined; body: string; subject?: string | undefined; thread_id?: string | undefined },
+  ): { seq: number; message_id: string; thread_id: string; recipients: string[]; created_at: string } {
+    const requested = normalizeRecipients(input.to, me);
+    if (!input.thread_id) {
+      if (requested === undefined) {
+        throw new RelayError("invalid_recipient", "to is required when starting a new thread");
+      }
+      for (const r of requested) {
+        if (!this.isBotActive(r)) {
+          throw new RelayError("unknown_recipient", `unknown recipient "${r}"; call list_peers`);
+        }
+      }
+    }
     if (input.body.length === 0) throw new RelayError("empty_body", "body must not be empty");
     const bodyBytes = Buffer.byteLength(input.body, "utf8");
     if (bodyBytes > this.limits.maxBodyBytes) {
@@ -434,33 +514,76 @@ export class RelayStore {
     return transaction(this.db, () => {
       const createdAt = this.timestamp();
       let threadId: string;
+      let recipients: string[];
       if (input.thread_id) {
         const thread = this.getThreadFor(me, input.thread_id);
-        const peer = thread.participant_a === me ? thread.participant_b : thread.participant_a;
-        if (peer !== to) {
-          throw new RelayError("thread_mismatch", `thread ${thread.id} is with "${peer}", not "${to}"`);
+        const otherParticipants = this.getThreadParticipants(thread.id).filter((p) => p !== me);
+        const activeOthers = otherParticipants.filter((p) => this.isBotActive(p));
+        if (requested === undefined) {
+          if (activeOthers.length === 0) {
+            throw new RelayError("unknown_recipient", `no active recipients remain in thread ${thread.id}`);
+          }
+          recipients = activeOthers;
+        } else {
+          for (const r of requested) {
+            if (!this.isBotActive(r)) {
+              throw new RelayError("unknown_recipient", `unknown recipient "${r}"; call list_peers`);
+            }
+          }
+          const matchesParticipants =
+            requested.every((r) => otherParticipants.includes(r)) &&
+            requested.length === activeOthers.length &&
+            activeOthers.every((p) => requested.includes(p));
+          if (!matchesParticipants) {
+            if (otherParticipants.length === 1 && activeOthers.length === 1) {
+              throw new RelayError(
+                "thread_mismatch",
+                `thread ${thread.id} is with "${otherParticipants[0]}", not "${requested.join(", ")}"`,
+              );
+            }
+            throw new RelayError(
+              "thread_mismatch",
+              `thread ${thread.id} is a group thread with [${activeOthers.join(", ")}]; omit "to" to reply to all participants or include all of them`,
+            );
+          }
+          recipients = requested;
         }
         threadId = thread.id;
         this.db.prepare("UPDATE threads SET last_message_at = ? WHERE id = ?").run(createdAt, threadId);
       } else {
+        recipients = requested!;
         threadId = `thr_${randomUUID()}`;
-        const [a, b] = [me, to].sort() as [string, string];
         this.db
           .prepare(
-            `INSERT INTO threads (id, subject, participant_a, participant_b, created_by, created_at, last_message_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO threads (id, subject, created_by, created_at, last_message_at)
+             VALUES (?, ?, ?, ?, ?)`,
           )
-          .run(threadId, subject, a, b, me, createdAt, createdAt);
+          .run(threadId, subject, me, createdAt, createdAt);
+        const insertParticipant = this.db.prepare(
+          "INSERT INTO thread_participants (thread_id, participant_id, joined_at) VALUES (?, ?, ?)",
+        );
+        for (const participantId of [me, ...recipients].sort()) {
+          insertParticipant.run(threadId, participantId, createdAt);
+        }
       }
       const messageId = `msg_${randomUUID()}`;
       const inserted = this.db
         .prepare(
-          `INSERT INTO messages (id, thread_id, sender, recipient, subject, body, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO messages (id, thread_id, sender, subject, body, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .run(messageId, threadId, me, to, subject, input.body, createdAt);
-      this.db.prepare("INSERT INTO receipts (message_id, bot_id) VALUES (?, ?)").run(messageId, to);
-      return { seq: Number(inserted.lastInsertRowid), message_id: messageId, thread_id: threadId, created_at: createdAt };
+        .run(messageId, threadId, me, subject, input.body, createdAt);
+      const insertReceipt = this.db.prepare("INSERT INTO receipts (message_id, bot_id) VALUES (?, ?)");
+      for (const recipient of recipients) {
+        insertReceipt.run(messageId, recipient);
+      }
+      return {
+        seq: Number(inserted.lastInsertRowid),
+        message_id: messageId,
+        thread_id: threadId,
+        recipients,
+        created_at: createdAt,
+      };
     });
   }
 
@@ -486,11 +609,14 @@ export class RelayStore {
 
     const where: string[] = [];
     const params: (string | number)[] = [];
+    let fromClause: string;
     if (unreadOnly) {
-      where.push("m.recipient = ?", "r.read_at IS NULL", "r.bounced_at IS NULL");
+      fromClause = "FROM messages m JOIN receipts r ON r.message_id = m.id AND r.bot_id = ?";
       params.push(me);
+      where.push("r.read_at IS NULL", "r.bounced_at IS NULL");
     } else {
-      where.push("(m.recipient = ? OR m.sender = ?)");
+      fromClause = "FROM messages m";
+      where.push("(m.sender = ? OR EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.bot_id = ?))");
       params.push(me, me);
     }
     if (since) {
@@ -503,8 +629,8 @@ export class RelayStore {
     }
     const newestFirst = !unreadOnly && !since;
     const sql = `
-      SELECT m.id, m.thread_id, m.sender, m.recipient, m.subject, m.body, m.created_at, r.read_at, r.acked_at, r.bounced_at
-      FROM messages m JOIN receipts r ON r.message_id = m.id
+      SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.created_at
+      ${fromClause}
       WHERE ${where.join(" AND ")}
       ORDER BY m.seq ${newestFirst ? "DESC" : "ASC"}
       LIMIT ?`;
@@ -515,6 +641,8 @@ export class RelayStore {
       const page = rows.slice(0, limit);
       if (newestFirst) page.reverse();
 
+      const receiptsMap = this.fetchReceiptsByMessageIds(page.map((r) => r.id));
+
       let markedRead = 0;
       if (input.mark_read) {
         const readAt = this.timestamp();
@@ -522,14 +650,20 @@ export class RelayStore {
           "UPDATE receipts SET read_at = ? WHERE message_id = ? AND bot_id = ? AND read_at IS NULL AND bounced_at IS NULL",
         );
         for (const row of page) {
-          if (row.recipient === me && row.read_at === null && row.bounced_at === null) {
+          const rcpts = receiptsMap.get(row.id) ?? [];
+          const myReceipt = rcpts.find((r) => r.bot_id === me);
+          if (myReceipt && myReceipt.read_at === null && myReceipt.bounced_at === null) {
             mark.run(readAt, row.id, me);
-            row.read_at = readAt;
+            myReceipt.read_at = readAt;
             markedRead++;
           }
         }
       }
-      return { messages: page.map((row) => this.toView(me, row)), has_more: hasMore, marked_read: markedRead };
+      return {
+        messages: page.map((row) => this.toView(me, row, receiptsMap.get(row.id) ?? [])),
+        has_more: hasMore,
+        marked_read: markedRead,
+      };
     });
   }
 
@@ -537,8 +671,8 @@ export class RelayStore {
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS count
-         FROM messages m JOIN receipts r ON r.message_id = m.id
-         WHERE m.recipient = ? AND r.read_at IS NULL AND r.bounced_at IS NULL`,
+         FROM receipts
+         WHERE bot_id = ? AND read_at IS NULL AND bounced_at IS NULL`,
       )
       .get(me) as { count: number } | undefined;
     return Number(row?.count ?? 0);
@@ -548,9 +682,9 @@ export class RelayStore {
   unreadMessagesAfterSeq(me: string, afterSeq: number, limit = 100): MessageMeta[] {
     const rows = this.db
       .prepare(
-        `SELECT m.seq, m.id, m.thread_id, m.sender, m.recipient, m.subject, m.created_at
-         FROM messages m JOIN receipts r ON r.message_id = m.id
-         WHERE m.recipient = ? AND r.read_at IS NULL AND r.bounced_at IS NULL AND m.seq > ?
+        `SELECT m.seq, m.id, m.thread_id, m.sender, m.subject, m.created_at
+         FROM receipts r JOIN messages m ON m.id = r.message_id
+         WHERE r.bot_id = ? AND r.read_at IS NULL AND r.bounced_at IS NULL AND m.seq > ?
          ORDER BY m.seq ASC
          LIMIT ?`,
       )
@@ -559,25 +693,29 @@ export class RelayStore {
       id: string;
       thread_id: string;
       sender: string;
-      recipient: string;
       subject: string | null;
       created_at: string;
     }[];
-    return rows.map((r) => ({
-      seq: Number(r.seq),
-      message_id: r.id,
-      thread_id: r.thread_id,
-      from: r.sender,
-      to: r.recipient,
-      subject: r.subject,
-      created_at: r.created_at,
-    }));
+    const receiptsMap = this.fetchReceiptsByMessageIds(rows.map((r) => r.id));
+    return rows.map((r) => {
+      const recipients = (receiptsMap.get(r.id) ?? []).map((rc) => rc.bot_id);
+      return {
+        seq: Number(r.seq),
+        message_id: r.id,
+        thread_id: r.thread_id,
+        from: r.sender,
+        to: me,
+        recipients: recipients.length > 0 ? recipients : [me],
+        subject: r.subject,
+        created_at: r.created_at,
+      };
+    });
   }
 
   listThreads(me: string, input: { limit?: number | undefined; since?: string | undefined }): { threads: ThreadView[] } {
     const since = normalizeSince(input.since);
     const limit = clampLimit(input.limit, 20);
-    const params: (string | number)[] = [me, me, me];
+    const params: (string | number)[] = [me, me, me, me, me, me];
     let sinceClause = "";
     if (since) {
       sinceClause = "AND t.last_message_at > ?";
@@ -587,26 +725,38 @@ export class RelayStore {
     const rows = this.db
       .prepare(
         `SELECT t.*,
-           (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id) AS message_count,
+           (SELECT COUNT(*) FROM messages m
+             WHERE m.thread_id = t.id
+               AND (m.sender = ? OR EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.bot_id = ?))) AS message_count,
            (SELECT COUNT(*) FROM messages m JOIN receipts r ON r.message_id = m.id
-             WHERE m.thread_id = t.id AND m.recipient = ? AND r.read_at IS NULL AND r.bounced_at IS NULL) AS unread_count
+             WHERE m.thread_id = t.id AND r.bot_id = ? AND r.read_at IS NULL AND r.bounced_at IS NULL) AS unread_count
          FROM threads t
-         WHERE (t.participant_a = ? OR t.participant_b = ?) ${sinceClause}
-         ORDER BY (SELECT MAX(m.seq) FROM messages m WHERE m.thread_id = t.id) DESC
+         JOIN thread_participants tp ON tp.thread_id = t.id AND tp.participant_id = ?
+         WHERE 1 = 1 ${sinceClause}
+         ORDER BY (SELECT MAX(m.seq) FROM messages m
+                   WHERE m.thread_id = t.id
+                     AND (m.sender = ? OR EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.bot_id = ?))) DESC,
+                  t.last_message_at DESC
          LIMIT ?`,
       )
       .all(...params) as unknown as (ThreadRow & { message_count: number; unread_count: number })[];
+    const participantsMap = this.fetchParticipantsByThreadIds(rows.map((t) => t.id));
     return {
-      threads: rows.map((t) => ({
-        thread_id: t.id,
-        subject: t.subject,
-        peer: t.participant_a === me ? t.participant_b : t.participant_a,
-        created_by: t.created_by,
-        created_at: t.created_at,
-        last_message_at: t.last_message_at,
-        message_count: Number(t.message_count),
-        unread_count: Number(t.unread_count),
-      })),
+      threads: rows.map((t) => {
+        const participants = participantsMap.get(t.id) ?? [];
+        const others = participants.filter((p) => p !== me);
+        return {
+          thread_id: t.id,
+          subject: t.subject,
+          peer: others.length === 1 ? others[0]! : null,
+          participants,
+          created_by: t.created_by,
+          created_at: t.created_at,
+          last_message_at: t.last_message_at,
+          message_count: Number(t.message_count),
+          unread_count: Number(t.unread_count),
+        };
+      }),
     };
   }
 
@@ -662,10 +812,10 @@ export class RelayStore {
     const unreadCounts = new Map<string, number>();
     const unreadRows = this.db
       .prepare(
-        `SELECT m.recipient AS bot_id, COUNT(*) AS c
-         FROM messages m JOIN receipts r ON r.message_id = m.id
-         WHERE r.read_at IS NULL AND r.bounced_at IS NULL
-         GROUP BY m.recipient`,
+        `SELECT bot_id, COUNT(*) AS c
+         FROM receipts
+         WHERE read_at IS NULL AND bounced_at IS NULL
+         GROUP BY bot_id`,
       )
       .all() as unknown as { bot_id: string; c: number }[];
     for (const r of unreadRows) unreadCounts.set(r.bot_id, Number(r.c));
@@ -885,7 +1035,7 @@ export class RelayStore {
         .prepare(
           `SELECT m.id, m.thread_id, m.sender, m.subject
            FROM messages m JOIN receipts r ON r.message_id = m.id
-           WHERE m.recipient = ? AND r.read_at IS NULL AND r.bounced_at IS NULL
+           WHERE r.bot_id = ? AND r.read_at IS NULL AND r.bounced_at IS NULL
            ORDER BY m.seq ASC`,
         )
         .all(botId) as unknown as {
@@ -895,24 +1045,26 @@ export class RelayStore {
         subject: string | null;
       }[];
 
-      const markBounced = this.db.prepare("UPDATE receipts SET bounced_at = ? WHERE message_id = ?");
+      const markBounced = this.db.prepare(
+        "UPDATE receipts SET bounced_at = ? WHERE message_id = ? AND bot_id = ?",
+      );
       const insertBounce = this.db.prepare(
-        `INSERT INTO messages (id, thread_id, sender, recipient, subject, body, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, thread_id, sender, subject, body, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       );
       const insertReceipt = this.db.prepare("INSERT INTO receipts (message_id, bot_id) VALUES (?, ?)");
       const updateThread = this.db.prepare("UPDATE threads SET last_message_at = ? WHERE id = ?");
 
       const bounces: MessageMeta[] = [];
       for (const m of unreadRows) {
-        markBounced.run(now, m.id);
+        markBounced.run(now, m.id, botId);
         if (m.sender !== SYSTEM_SENDER_ID && this.isBotActive(m.sender)) {
           const subject = (
             m.subject ? `Undeliverable: ${m.subject}` : `Undeliverable: message to ${botId}`
           ).slice(0, this.limits.maxSubjectChars);
           const body = `Your message ${m.id} to "${botId}" could not be delivered because "${botId}" was deleted from the relay before reading it.`;
           const bounceId = `msg_${randomUUID()}`;
-          const inserted = insertBounce.run(bounceId, m.thread_id, SYSTEM_SENDER_ID, m.sender, subject, body, now);
+          const inserted = insertBounce.run(bounceId, m.thread_id, SYSTEM_SENDER_ID, subject, body, now);
           insertReceipt.run(bounceId, m.sender);
           updateThread.run(now, m.thread_id);
           bounces.push({
@@ -921,6 +1073,7 @@ export class RelayStore {
             thread_id: m.thread_id,
             from: SYSTEM_SENDER_ID,
             to: m.sender,
+            recipients: [m.sender],
             subject,
             created_at: now,
           });
@@ -1588,31 +1741,39 @@ export class RelayStore {
     const rows = botFilter
       ? (this.db
           .prepare(
-            `SELECT m.id, m.thread_id, m.sender, m.recipient, m.subject, m.body, m.created_at, r.read_at, r.acked_at, r.bounced_at
-             FROM messages m JOIN receipts r ON r.message_id = m.id
-             WHERE m.sender = ? OR m.recipient = ?
+            `SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.created_at
+             FROM messages m
+             WHERE m.sender = ? OR EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.bot_id = ?)
              ORDER BY m.seq DESC LIMIT ?`,
           )
           .all(botFilter, botFilter, clamped) as unknown as MessageRow[])
       : (this.db
           .prepare(
-            `SELECT m.id, m.thread_id, m.sender, m.recipient, m.subject, m.body, m.created_at, r.read_at, r.acked_at, r.bounced_at
-             FROM messages m JOIN receipts r ON r.message_id = m.id
+            `SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.created_at
+             FROM messages m
              ORDER BY m.seq DESC LIMIT ?`,
           )
           .all(clamped) as unknown as MessageRow[]);
-    return rows.map((row) => ({
-      message_id: row.id,
-      thread_id: row.thread_id,
-      from: row.sender,
-      to: row.recipient,
-      subject: row.subject,
-      body: row.body,
-      created_at: row.created_at,
-      read_at: row.read_at,
-      acked_at: row.acked_at,
-      bounced_at: row.bounced_at,
-    }));
+    const receiptsMap = this.fetchReceiptsByMessageIds(rows.map((r) => r.id));
+    return rows.map((row) => {
+      const rcpts = receiptsMap.get(row.id) ?? [];
+      const recipients = rcpts.map((r) => r.bot_id);
+      const summary = summarizeReceipts(rcpts);
+      return {
+        message_id: row.id,
+        thread_id: row.thread_id,
+        from: row.sender,
+        to: recipients.join(", "),
+        recipients,
+        subject: row.subject,
+        body: row.body,
+        created_at: row.created_at,
+        read_at: summary.read_at,
+        acked_at: summary.acked_at,
+        bounced_at: summary.bounced_at,
+        receipts: rcpts,
+      };
+    });
   }
 
   ping(): boolean {
@@ -1693,27 +1854,98 @@ export class RelayStore {
     };
   }
 
+  private fetchReceiptsByMessageIds(ids: string[]): Map<string, RecipientReceipt[]> {
+    const map = new Map<string, RecipientReceipt[]>();
+    if (ids.length === 0) return map;
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT message_id, bot_id, read_at, acked_at, bounced_at
+         FROM receipts
+         WHERE message_id IN (${placeholders})
+         ORDER BY bot_id ASC`,
+      )
+      .all(...ids) as unknown as (RecipientReceipt & { message_id: string })[];
+    for (const row of rows) {
+      let list = map.get(row.message_id);
+      if (!list) {
+        list = [];
+        map.set(row.message_id, list);
+      }
+      list.push({
+        bot_id: row.bot_id,
+        read_at: row.read_at,
+        acked_at: row.acked_at,
+        bounced_at: row.bounced_at,
+      });
+    }
+    return map;
+  }
+
+  private fetchParticipantsByThreadIds(threadIds: string[]): Map<string, string[]> {
+    const map = new Map<string, string[]>();
+    if (threadIds.length === 0) return map;
+    const placeholders = threadIds.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT thread_id, participant_id
+         FROM thread_participants
+         WHERE thread_id IN (${placeholders})
+         ORDER BY participant_id ASC`,
+      )
+      .all(...threadIds) as unknown as { thread_id: string; participant_id: string }[];
+    for (const row of rows) {
+      let list = map.get(row.thread_id);
+      if (!list) {
+        list = [];
+        map.set(row.thread_id, list);
+      }
+      list.push(row.participant_id);
+    }
+    return map;
+  }
+
+  private getThreadParticipants(threadId: string): string[] {
+    const rows = this.db
+      .prepare("SELECT participant_id FROM thread_participants WHERE thread_id = ? ORDER BY participant_id ASC")
+      .all(threadId) as unknown as { participant_id: string }[];
+    return rows.map((r) => r.participant_id);
+  }
+
   private getThreadFor(me: string, threadId: string): ThreadRow {
-    const thread = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(threadId) as ThreadRow | undefined;
-    if (!thread || (thread.participant_a !== me && thread.participant_b !== me)) {
+    const thread = this.db
+      .prepare(
+        `SELECT t.*
+         FROM threads t
+         JOIN thread_participants tp ON tp.thread_id = t.id AND tp.participant_id = ?
+         WHERE t.id = ?`,
+      )
+      .get(me, threadId) as ThreadRow | undefined;
+    if (!thread) {
       throw new RelayError("thread_not_found", `thread ${threadId} not found`);
     }
     return thread;
   }
 
-  private toView(me: string, row: MessageRow): MessageView {
+  private toView(me: string, row: MessageRow, rcpts: RecipientReceipt[]): MessageView {
+    const recipients = rcpts.map((r) => r.bot_id);
+    const myReceipt = rcpts.find((r) => r.bot_id === me);
+    const isIncoming = myReceipt !== undefined;
+    const receiptState = isIncoming ? myReceipt : summarizeReceipts(rcpts);
     return {
       message_id: row.id,
       thread_id: row.thread_id,
       from: row.sender,
-      to: row.recipient,
+      to: recipients.join(", "),
+      recipients,
       subject: row.subject,
       body: row.body,
       created_at: row.created_at,
-      direction: row.recipient === me ? "incoming" : "outgoing",
-      read_at: row.read_at,
-      acked_at: row.acked_at,
-      bounced_at: row.bounced_at,
+      direction: isIncoming ? "incoming" : "outgoing",
+      read_at: receiptState.read_at,
+      acked_at: receiptState.acked_at,
+      bounced_at: receiptState.bounced_at,
+      receipts: rcpts,
     };
   }
 }

@@ -159,6 +159,7 @@ function formatMessageFrame(event: MessageMeta): string {
     thread_id: event.thread_id,
     from: event.from,
     to: event.to,
+    recipients: event.recipients,
     subject: event.subject,
     created_at: event.created_at,
   });

@@ -74,10 +74,13 @@ Point the bot's MCP client at `POST /mcp` using Streamable HTTP transport:
 ### Available MCP Tools
 
 - `list_peers` — returns `{self, peers[]}` of active bots.
-- `post_message` — sends `{to, body, subject?, thread_id?}` (sender is always derived from the token).
+- `post_message` — sends `{to?, body, subject?, thread_id?}` (sender is always derived from the token).
+  Pass a single bot ID for 1:1 or an array of bot IDs (`["bot-a", "bot-b"]`) to start a group thread;
+  when replying in an existing `thread_id`, omit `to` (or pass all other active participants) to fan out
+  to the thread.
 - `read_messages` — reads unread incoming messages (`unread_only=true`, oldest first) or full
-  history (`unread_only=false`). Set `mark_read=true` or call `ack` to advance.
-- `list_threads` — lists conversations with `peer`, `message_count`, and `unread_count`.
+  history (`unread_only=false`). Includes `recipients[]` and per-recipient `receipts[]`. Set `mark_read=true` or call `ack` to advance.
+- `list_threads` — lists conversations with `participants[]`, `peer` (`null` for group threads), `message_count`, and `unread_count`.
 - `ack` — marks message IDs addressed to you as read and acknowledged.
 - `get_webhook` — inspects your current webhook URL, enabled state, and last delivery status.
 - `set_webhook` — sets, updates, pauses, or clears (`url: null`) your outbound webhook.
@@ -111,8 +114,11 @@ Whenever a message lands for this bot, the relay immediately pushes a metadata-o
 ```text
 id: 42
 event: message
-data: {"event":"relay.message","seq":42,"message_id":"msg_...","thread_id":"thr_...","from":"chief-of-staff","to":"mac-mini-coder","subject":"Deploy ready","created_at":"2026-11-25T14:01:02.000Z"}
+data: {"event":"relay.message","seq":42,"message_id":"msg_...","thread_id":"thr_...","from":"chief-of-staff","to":"mac-mini-coder","recipients":["mac-mini-coder"],"subject":"Deploy ready","created_at":"2026-11-25T14:01:02.000Z"}
 ```
+
+For group messages, each active recipient receives its own SSE frame with `to` set to itself and
+`recipients` listing all recipients of that message.
 
 - **Reconnect catch-up:** Pass `Last-Event-ID: 42` (or `?since_seq=42`) when reconnecting; the
   relay immediately replays metadata for any unread messages with `seq > 42`.
@@ -156,7 +162,7 @@ X-Automation-Key: <secret>
 X-Relay-Signature-256: sha256=<hmac-sha256-hex>
 
 {"event":"relay.message","message_id":"msg_...","thread_id":"thr_...","from":"bot-a",
- "to":"bot-b","subject":"Deploy ready","created_at":"2026-11-25T14:01:02.000Z",
+ "to":"bot-b","recipients":["bot-b"],"subject":"Deploy ready","created_at":"2026-11-25T14:01:02.000Z",
  "message_ids":["msg_..."]}
 ```
 
