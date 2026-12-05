@@ -44,9 +44,10 @@ export interface MessageView {
   body: string;
   created_at: string;
   direction: "incoming" | "outgoing";
-  /** When the recipient marked it read / acked it (for outgoing: the peer's receipt). */
+  /** When the recipient marked it read / acked it / bounced on deletion (for outgoing: the peer's receipt). */
   read_at: string | null;
   acked_at: string | null;
+  bounced_at: string | null;
 }
 
 export interface MessageMeta {
@@ -92,15 +93,18 @@ export interface ViewerMessage {
   created_at: string;
   read_at: string | null;
   acked_at: string | null;
+  bounced_at: string | null;
 }
 
 export interface WebhookInfo {
+  registered: boolean;
   url: string | null;
   enabled: boolean;
   has_secret: boolean;
   source: "db" | "env" | "none";
   last_status: string | null;
   last_at: string | null;
+  consecutive_failures: number;
 }
 
 export interface BotSummary {
@@ -164,6 +168,17 @@ export interface RegistrationResult {
   display_name: string | null;
   token: string;
   webhook: { url: string; secret: string | null; enabled: boolean } | null;
+  inherited_history: boolean;
+  history_warning?: string | undefined;
+}
+
+export interface DeleteBotResult {
+  bot_id: string;
+  revoked_tokens: number;
+  revoked_recovery_codes: number;
+  unread_bounced: number;
+  bounces: MessageMeta[];
+  history_warning: string;
 }
 
 interface MessageRow {
@@ -177,6 +192,7 @@ interface MessageRow {
   created_at: string;
   read_at: string | null;
   acked_at: string | null;
+  bounced_at: string | null;
 }
 
 interface ThreadRow {
@@ -200,6 +216,7 @@ interface BotRow {
   webhook_enabled: number;
   webhook_last_status: string | null;
   webhook_last_at: string | null;
+  webhook_consecutive_failures: number;
 }
 
 interface InviteRow {
@@ -232,8 +249,19 @@ export const DEFAULT_TOKEN_OVERLAP_SECONDS = 300;
 export const MAX_TOKEN_OVERLAP_SECONDS = 86400;
 export const DEFAULT_RECOVERY_CODE_COUNT = 5;
 export const MAX_RECOVERY_CODES = 20;
+export const SYSTEM_SENDER_ID = "relay";
+const RESERVED_BOT_IDS = new Set([SYSTEM_SENDER_ID]);
 const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const LAST_SEEN_THROTTLE_MS = 60_000;
+
+function validateValidBotId(id: string): void {
+  if (!BOT_ID_RE.test(id)) {
+    throw new RelayError("invalid_bot_id", "bot_id must be lowercase letters, digits and dashes (max 63 chars)");
+  }
+  if (RESERVED_BOT_IDS.has(id)) {
+    throw new RelayError("reserved_bot_id", `bot_id "${id}" is reserved for relay system messages`);
+  }
+}
 
 function parseOverlapSeconds(overlapSeconds: number): number {
   if (!Number.isInteger(overlapSeconds) || overlapSeconds < 0 || overlapSeconds > MAX_TOKEN_OVERLAP_SECONDS) {
@@ -313,6 +341,19 @@ export class RelayStore {
           ? parseOverlapSeconds(optsOrNow.tokenOverlapSeconds)
           : DEFAULT_TOKEN_OVERLAP_SECONDS;
     }
+  }
+
+  private hasHistoryForBot(botId: string): boolean {
+    return (
+      this.db.prepare("SELECT 1 FROM messages WHERE sender = ? OR recipient = ? LIMIT 1").get(botId, botId) !==
+      undefined
+    );
+  }
+
+  private historyWarningFor(botId: string, inherited: boolean): string | undefined {
+    return inherited
+      ? `Historical threads and messages already exist for "${botId}". This bot will inherit visibility into that history.`
+      : undefined;
   }
 
   private timestamp(): string {
@@ -446,7 +487,7 @@ export class RelayStore {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (unreadOnly) {
-      where.push("m.recipient = ?", "r.read_at IS NULL");
+      where.push("m.recipient = ?", "r.read_at IS NULL", "r.bounced_at IS NULL");
       params.push(me);
     } else {
       where.push("(m.recipient = ? OR m.sender = ?)");
@@ -462,7 +503,7 @@ export class RelayStore {
     }
     const newestFirst = !unreadOnly && !since;
     const sql = `
-      SELECT m.id, m.thread_id, m.sender, m.recipient, m.subject, m.body, m.created_at, r.read_at, r.acked_at
+      SELECT m.id, m.thread_id, m.sender, m.recipient, m.subject, m.body, m.created_at, r.read_at, r.acked_at, r.bounced_at
       FROM messages m JOIN receipts r ON r.message_id = m.id
       WHERE ${where.join(" AND ")}
       ORDER BY m.seq ${newestFirst ? "DESC" : "ASC"}
@@ -478,10 +519,10 @@ export class RelayStore {
       if (input.mark_read) {
         const readAt = this.timestamp();
         const mark = this.db.prepare(
-          "UPDATE receipts SET read_at = ? WHERE message_id = ? AND bot_id = ? AND read_at IS NULL",
+          "UPDATE receipts SET read_at = ? WHERE message_id = ? AND bot_id = ? AND read_at IS NULL AND bounced_at IS NULL",
         );
         for (const row of page) {
-          if (row.recipient === me && row.read_at === null) {
+          if (row.recipient === me && row.read_at === null && row.bounced_at === null) {
             mark.run(readAt, row.id, me);
             row.read_at = readAt;
             markedRead++;
@@ -497,7 +538,7 @@ export class RelayStore {
       .prepare(
         `SELECT COUNT(*) AS count
          FROM messages m JOIN receipts r ON r.message_id = m.id
-         WHERE m.recipient = ? AND r.read_at IS NULL`,
+         WHERE m.recipient = ? AND r.read_at IS NULL AND r.bounced_at IS NULL`,
       )
       .get(me) as { count: number } | undefined;
     return Number(row?.count ?? 0);
@@ -509,7 +550,7 @@ export class RelayStore {
       .prepare(
         `SELECT m.seq, m.id, m.thread_id, m.sender, m.recipient, m.subject, m.created_at
          FROM messages m JOIN receipts r ON r.message_id = m.id
-         WHERE m.recipient = ? AND r.read_at IS NULL AND m.seq > ?
+         WHERE m.recipient = ? AND r.read_at IS NULL AND r.bounced_at IS NULL AND m.seq > ?
          ORDER BY m.seq ASC
          LIMIT ?`,
       )
@@ -548,7 +589,7 @@ export class RelayStore {
         `SELECT t.*,
            (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id) AS message_count,
            (SELECT COUNT(*) FROM messages m JOIN receipts r ON r.message_id = m.id
-             WHERE m.thread_id = t.id AND m.recipient = ? AND r.read_at IS NULL) AS unread_count
+             WHERE m.thread_id = t.id AND m.recipient = ? AND r.read_at IS NULL AND r.bounced_at IS NULL) AS unread_count
          FROM threads t
          WHERE (t.participant_a = ? OR t.participant_b = ?) ${sinceClause}
          ORDER BY (SELECT MAX(m.seq) FROM messages m WHERE m.thread_id = t.id) DESC
@@ -578,7 +619,7 @@ export class RelayStore {
       const at = this.timestamp();
       const update = this.db.prepare(
         `UPDATE receipts SET read_at = COALESCE(read_at, ?), acked_at = COALESCE(acked_at, ?)
-         WHERE message_id = ? AND bot_id = ?`,
+         WHERE message_id = ? AND bot_id = ? AND bounced_at IS NULL`,
       );
       const acked: string[] = [];
       const notFound: string[] = [];
@@ -623,7 +664,7 @@ export class RelayStore {
       .prepare(
         `SELECT m.recipient AS bot_id, COUNT(*) AS c
          FROM messages m JOIN receipts r ON r.message_id = m.id
-         WHERE r.read_at IS NULL
+         WHERE r.read_at IS NULL AND r.bounced_at IS NULL
          GROUP BY m.recipient`,
       )
       .all() as unknown as { bot_id: string; c: number }[];
@@ -665,9 +706,7 @@ export class RelayStore {
     webhookSecret?: string | undefined;
   }): RegistrationResult {
     const id = input.id.trim();
-    if (!BOT_ID_RE.test(id)) {
-      throw new RelayError("invalid_bot_id", "bot_id must be lowercase letters, digits and dashes (max 63 chars)");
-    }
+    validateValidBotId(id);
     const displayName = normalizeDisplayName(input.displayName);
     const webhook = this.prepareWebhookFields(input.webhookUrl, input.webhookSecret);
 
@@ -675,6 +714,8 @@ export class RelayStore {
       if (this.envBotIds.has(id) || this.db.prepare("SELECT 1 FROM bots WHERE id = ?").get(id)) {
         throw new RelayError("bot_already_exists", `bot "${id}" already exists`);
       }
+      const inheritedHistory = this.hasHistoryForBot(id);
+      const historyWarning = this.historyWarningFor(id, inheritedHistory);
       const now = this.timestamp();
       const token = generateToken("relay_");
       const tokenHash = sha256(token).toString("hex");
@@ -687,12 +728,14 @@ export class RelayStore {
       this.db
         .prepare("INSERT INTO bot_tokens (id, bot_id, token_hash, label, created_at) VALUES (?, ?, ?, ?, ?)")
         .run(`tok_${randomUUID()}`, id, tokenHash, "admin-created", now);
-      this.audit(id, "admin.create_bot", [], "ok");
+      this.audit(id, "admin.create_bot", [], "ok", inheritedHistory ? "inherited_history" : undefined);
       return {
         bot_id: id,
         display_name: displayName,
         token,
         webhook: webhook.url ? { url: webhook.url, secret: webhook.secretPlain, enabled: true } : null,
+        inherited_history: inheritedHistory,
+        ...(historyWarning ? { history_warning: historyWarning } : {}),
       };
     });
   }
@@ -820,6 +863,91 @@ export class RelayStore {
     });
   }
 
+  deleteBot(botId: string): DeleteBotResult {
+    if (this.envBotIds.has(botId)) {
+      throw new RelayError("managed_by_env", `bot "${botId}" is configured via BOTS env var; remove it from .env`);
+    }
+    return transaction(this.db, () => {
+      const bot = this.db.prepare("SELECT id FROM bots WHERE id = ?").get(botId);
+      if (!bot) throw new RelayError("unknown_bot", `bot "${botId}" not found`);
+      const now = this.timestamp();
+
+      const tokRow = this.db
+        .prepare(
+          "SELECT COUNT(*) AS c FROM bot_tokens WHERE bot_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+        )
+        .get(botId, now) as { c: number };
+      const rcRow = this.db
+        .prepare("SELECT COUNT(*) AS c FROM recovery_codes WHERE bot_id = ? AND used_at IS NULL AND revoked_at IS NULL")
+        .get(botId) as { c: number };
+
+      const unreadRows = this.db
+        .prepare(
+          `SELECT m.id, m.thread_id, m.sender, m.subject
+           FROM messages m JOIN receipts r ON r.message_id = m.id
+           WHERE m.recipient = ? AND r.read_at IS NULL AND r.bounced_at IS NULL
+           ORDER BY m.seq ASC`,
+        )
+        .all(botId) as unknown as {
+        id: string;
+        thread_id: string;
+        sender: string;
+        subject: string | null;
+      }[];
+
+      const markBounced = this.db.prepare("UPDATE receipts SET bounced_at = ? WHERE message_id = ?");
+      const insertBounce = this.db.prepare(
+        `INSERT INTO messages (id, thread_id, sender, recipient, subject, body, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const insertReceipt = this.db.prepare("INSERT INTO receipts (message_id, bot_id) VALUES (?, ?)");
+      const updateThread = this.db.prepare("UPDATE threads SET last_message_at = ? WHERE id = ?");
+
+      const bounces: MessageMeta[] = [];
+      for (const m of unreadRows) {
+        markBounced.run(now, m.id);
+        if (m.sender !== SYSTEM_SENDER_ID && this.isBotActive(m.sender)) {
+          const subject = (
+            m.subject ? `Undeliverable: ${m.subject}` : `Undeliverable: message to ${botId}`
+          ).slice(0, this.limits.maxSubjectChars);
+          const body = `Your message ${m.id} to "${botId}" could not be delivered because "${botId}" was deleted from the relay before reading it.`;
+          const bounceId = `msg_${randomUUID()}`;
+          const inserted = insertBounce.run(bounceId, m.thread_id, SYSTEM_SENDER_ID, m.sender, subject, body, now);
+          insertReceipt.run(bounceId, m.sender);
+          updateThread.run(now, m.thread_id);
+          bounces.push({
+            seq: Number(inserted.lastInsertRowid),
+            message_id: bounceId,
+            thread_id: m.thread_id,
+            from: SYSTEM_SENDER_ID,
+            to: m.sender,
+            subject,
+            created_at: now,
+          });
+        }
+      }
+
+      this.db.prepare("DELETE FROM bots WHERE id = ?").run(botId);
+      this.lastSeenCache.delete(botId);
+      this.audit(
+        botId,
+        "admin.delete_bot",
+        unreadRows.map((r) => r.id),
+        "ok",
+        `bounced=${unreadRows.length},notified=${bounces.length}`,
+      );
+
+      return {
+        bot_id: botId,
+        revoked_tokens: Number(tokRow.c),
+        revoked_recovery_codes: Number(rcRow.c),
+        unread_bounced: unreadRows.length,
+        bounces,
+        history_warning: `Historical threads, messages, and audit entries for "${botId}" were preserved. Re-registering "${botId}" later will inherit visibility into that history.`,
+      };
+    });
+  }
+
   // --- Invite / Approval Codes ---
 
   createInviteCode(input: {
@@ -829,9 +957,7 @@ export class RelayStore {
     expiresInSeconds?: number | null | undefined;
   }): { invite: InviteSummary; code: string } {
     const botId = input.botId?.trim() || null;
-    if (botId !== null && !BOT_ID_RE.test(botId)) {
-      throw new RelayError("invalid_bot_id", "bot_id must be lowercase letters, digits and dashes (max 63 chars)");
-    }
+    if (botId !== null) validateValidBotId(botId);
     const label = normalizeDisplayName(input.label);
     const maxUses = input.maxUses === undefined ? 1 : Math.floor(input.maxUses);
     if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 100) {
@@ -895,9 +1021,7 @@ export class RelayStore {
       throw new RelayError("invalid_max_uses", "max_uses must be an integer between 1 and 100");
     }
     const botId = opts.botId?.trim() || null;
-    if (botId !== null && !BOT_ID_RE.test(botId)) {
-      throw new RelayError("invalid_bot_id", "bot_id must be lowercase letters, digits and dashes (max 63 chars)");
-    }
+    if (botId !== null) validateValidBotId(botId);
     let expiresAt: string | null = null;
     if (opts.expiresInSeconds !== null) {
       const ttl = opts.expiresInSeconds === undefined ? 86400 : Math.floor(opts.expiresInSeconds);
@@ -999,10 +1123,12 @@ export class RelayStore {
           throw new RelayError("bot_id_mismatch", `this approval code is locked to bot "${matched.bot_id}"`);
         }
         botId = matched.bot_id;
+        validateValidBotId(botId);
       } else {
-        if (!requestedId || !BOT_ID_RE.test(requestedId)) {
+        if (!requestedId) {
           throw new RelayError("invalid_bot_id", "bot_id must be lowercase letters, digits and dashes (max 63 chars)");
         }
+        validateValidBotId(requestedId);
         botId = requestedId;
       }
 
@@ -1010,6 +1136,8 @@ export class RelayStore {
         throw new RelayError("bot_already_exists", `bot "${botId}" already exists`);
       }
 
+      const inheritedHistory = this.hasHistoryForBot(botId);
+      const historyWarning = this.historyWarningFor(botId, inheritedHistory);
       const now = new Date(nowMs).toISOString();
       const token = generateToken("relay_");
       const tokenHash = sha256(token).toString("hex");
@@ -1025,13 +1153,21 @@ export class RelayStore {
       this.db
         .prepare("UPDATE invite_codes SET uses = uses + 1, last_used_at = ? WHERE id = ?")
         .run(now, matched.id);
-      this.audit(botId, "register", [], "ok", matched.id);
+      this.audit(
+        botId,
+        "register",
+        [],
+        "ok",
+        inheritedHistory ? `${matched.id},inherited_history` : matched.id,
+      );
 
       return {
         bot_id: botId,
         display_name: displayName,
         token,
         webhook: webhook.url ? { url: webhook.url, secret: webhook.secretPlain, enabled: true } : null,
+        inherited_history: inheritedHistory,
+        ...(historyWarning ? { history_warning: historyWarning } : {}),
       };
     });
   }
@@ -1315,8 +1451,8 @@ export class RelayStore {
     const enabled = normalizedUrl === null ? 0 : input.enabled === false ? 0 : 1;
 
     transaction(this.db, () => {
-      const existing = this.db.prepare("SELECT id, webhook_secret_enc FROM bots WHERE id = ?").get(botId) as
-        | { id: string; webhook_secret_enc: string | null }
+      const existing = this.db.prepare("SELECT id, webhook_url, webhook_secret_enc FROM bots WHERE id = ?").get(botId) as
+        | { id: string; webhook_url: string | null; webhook_secret_enc: string | null }
         | undefined;
       if (!existing) {
         this.db
@@ -1327,29 +1463,59 @@ export class RelayStore {
           .run(botId, this.timestamp(), normalizedUrl, nextSecretEnc ?? null, enabled);
       } else {
         const secretToStore = nextSecretEnc === undefined ? existing.webhook_secret_enc : nextSecretEnc;
-        this.db
-          .prepare("UPDATE bots SET webhook_url = ?, webhook_secret_enc = ?, webhook_enabled = ? WHERE id = ?")
-          .run(normalizedUrl, secretToStore, enabled, botId);
+        if (normalizedUrl === null) {
+          this.db
+            .prepare(
+              `UPDATE bots
+               SET webhook_url = NULL, webhook_secret_enc = NULL, webhook_enabled = 0,
+                   webhook_last_status = NULL, webhook_last_at = NULL, webhook_consecutive_failures = 0
+               WHERE id = ?`,
+            )
+            .run(botId);
+        } else if (existing.webhook_url !== normalizedUrl) {
+          this.db
+            .prepare(
+              `UPDATE bots
+               SET webhook_url = ?, webhook_secret_enc = ?, webhook_enabled = ?, webhook_consecutive_failures = 0
+               WHERE id = ?`,
+            )
+            .run(normalizedUrl, secretToStore, enabled, botId);
+        } else {
+          this.db
+            .prepare("UPDATE bots SET webhook_url = ?, webhook_secret_enc = ?, webhook_enabled = ? WHERE id = ?")
+            .run(normalizedUrl, secretToStore, enabled, botId);
+        }
       }
     });
 
     return this.getWebhookInfo(botId);
   }
 
-  recordWebhookOutcome(botId: string, status: string): void {
+  recordWebhookOutcome(botId: string, status: string, ok?: boolean): void {
     try {
       const existing = this.db.prepare("SELECT 1 FROM bots WHERE id = ?").get(botId);
       const ts = this.timestamp();
+      const succeeded = ok ?? (!status.startsWith("failed") && !status.startsWith("test_failed"));
       if (existing) {
-        this.db
-          .prepare("UPDATE bots SET webhook_last_status = ?, webhook_last_at = ? WHERE id = ?")
-          .run(status, ts, botId);
+        if (succeeded) {
+          this.db
+            .prepare(
+              "UPDATE bots SET webhook_last_status = ?, webhook_last_at = ?, webhook_consecutive_failures = 0 WHERE id = ?",
+            )
+            .run(status, ts, botId);
+        } else {
+          this.db
+            .prepare(
+              "UPDATE bots SET webhook_last_status = ?, webhook_last_at = ?, webhook_consecutive_failures = webhook_consecutive_failures + 1 WHERE id = ?",
+            )
+            .run(status, ts, botId);
+        }
       } else if (this.envBotIds.has(botId)) {
         this.db
           .prepare(
-            "INSERT INTO bots (id, created_at, webhook_enabled, webhook_last_status, webhook_last_at) VALUES (?, ?, 1, ?, ?)",
+            "INSERT INTO bots (id, created_at, webhook_enabled, webhook_last_status, webhook_last_at, webhook_consecutive_failures) VALUES (?, ?, 1, ?, ?, ?)",
           )
-          .run(botId, ts, status, ts);
+          .run(botId, ts, status, ts, succeeded ? 0 : 1);
       }
     } catch {
       // Best-effort status telemetry; DB may be closing during shutdown.
@@ -1422,7 +1588,7 @@ export class RelayStore {
     const rows = botFilter
       ? (this.db
           .prepare(
-            `SELECT m.id, m.thread_id, m.sender, m.recipient, m.subject, m.body, m.created_at, r.read_at, r.acked_at
+            `SELECT m.id, m.thread_id, m.sender, m.recipient, m.subject, m.body, m.created_at, r.read_at, r.acked_at, r.bounced_at
              FROM messages m JOIN receipts r ON r.message_id = m.id
              WHERE m.sender = ? OR m.recipient = ?
              ORDER BY m.seq DESC LIMIT ?`,
@@ -1430,7 +1596,7 @@ export class RelayStore {
           .all(botFilter, botFilter, clamped) as unknown as MessageRow[])
       : (this.db
           .prepare(
-            `SELECT m.id, m.thread_id, m.sender, m.recipient, m.subject, m.body, m.created_at, r.read_at, r.acked_at
+            `SELECT m.id, m.thread_id, m.sender, m.recipient, m.subject, m.body, m.created_at, r.read_at, r.acked_at, r.bounced_at
              FROM messages m JOIN receipts r ON r.message_id = m.id
              ORDER BY m.seq DESC LIMIT ?`,
           )
@@ -1445,6 +1611,7 @@ export class RelayStore {
       created_at: row.created_at,
       read_at: row.read_at,
       acked_at: row.acked_at,
+      bounced_at: row.bounced_at,
     }));
   }
 
@@ -1491,32 +1658,38 @@ export class RelayStore {
   private webhookInfoForRow(botId: string, row: BotRow | undefined): WebhookInfo {
     if (row?.webhook_url) {
       return {
+        registered: true,
         url: row.webhook_url,
         enabled: Boolean(row.webhook_enabled),
         has_secret: Boolean(row.webhook_secret_enc),
         source: "db",
         last_status: row.webhook_last_status,
         last_at: row.webhook_last_at,
+        consecutive_failures: Number(row.webhook_consecutive_failures ?? 0),
       };
     }
     const envTarget = this.envNotify.get(botId);
     if (envTarget) {
       return {
+        registered: true,
         url: envTarget.url,
         enabled: true,
         has_secret: Boolean(envTarget.key),
         source: "env",
         last_status: row?.webhook_last_status ?? null,
         last_at: row?.webhook_last_at ?? null,
+        consecutive_failures: Number(row?.webhook_consecutive_failures ?? 0),
       };
     }
     return {
+      registered: false,
       url: null,
       enabled: false,
       has_secret: false,
       source: "none",
       last_status: row?.webhook_last_status ?? null,
       last_at: row?.webhook_last_at ?? null,
+      consecutive_failures: 0,
     };
   }
 
@@ -1540,6 +1713,7 @@ export class RelayStore {
       direction: row.recipient === me ? "incoming" : "outgoing",
       read_at: row.read_at,
       acked_at: row.acked_at,
+      bounced_at: row.bounced_at,
     };
   }
 }

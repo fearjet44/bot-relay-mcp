@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS threads (
@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS receipts (
   message_id TEXT PRIMARY KEY REFERENCES messages(id),
   bot_id     TEXT NOT NULL,
   read_at    TEXT,
-  acked_at   TEXT
+  acked_at   TEXT,
+  bounced_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -61,16 +62,17 @@ BEGIN
 END;
 
 CREATE TABLE IF NOT EXISTS bots (
-  id                  TEXT PRIMARY KEY,
-  display_name        TEXT,
-  created_at          TEXT NOT NULL,
-  last_seen_at        TEXT,
-  revoked_at          TEXT,
-  webhook_url         TEXT,
-  webhook_secret_enc  TEXT,
-  webhook_enabled     INTEGER NOT NULL DEFAULT 1,
-  webhook_last_status TEXT,
-  webhook_last_at     TEXT
+  id                           TEXT PRIMARY KEY,
+  display_name                 TEXT,
+  created_at                   TEXT NOT NULL,
+  last_seen_at                 TEXT,
+  revoked_at                   TEXT,
+  webhook_url                  TEXT,
+  webhook_secret_enc           TEXT,
+  webhook_enabled              INTEGER NOT NULL DEFAULT 1,
+  webhook_last_status          TEXT,
+  webhook_last_at              TEXT,
+  webhook_consecutive_failures INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS bot_tokens (
@@ -130,6 +132,14 @@ export function openDatabase(path: string): DatabaseSync {
     const tokenCols = db.prepare("PRAGMA table_info(bot_tokens)").all() as { name: string }[];
     if (!tokenCols.some((c) => c.name === "expires_at")) {
       db.exec("ALTER TABLE bot_tokens ADD COLUMN expires_at TEXT;");
+    }
+    const receiptCols = db.prepare("PRAGMA table_info(receipts)").all() as { name: string }[];
+    if (!receiptCols.some((c) => c.name === "bounced_at")) {
+      db.exec("ALTER TABLE receipts ADD COLUMN bounced_at TEXT;");
+    }
+    const botCols = db.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
+    if (!botCols.some((c) => c.name === "webhook_consecutive_failures")) {
+      db.exec("ALTER TABLE bots ADD COLUMN webhook_consecutive_failures INTEGER NOT NULL DEFAULT 0;");
     }
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
     db.exec("COMMIT;");

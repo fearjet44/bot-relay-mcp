@@ -478,6 +478,30 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
     }),
   );
 
+  router.delete(
+    "/api/admin/bots/:id",
+    requireAdminApi,
+    handleAdmin((req, res) => {
+      const botId = String(req.params.id ?? "");
+      const deleted = store.deleteBot(botId);
+      deps.events?.disconnectBot(botId);
+      deps.notifier?.cancelBot(botId);
+      for (const bounce of deleted.bounces) {
+        deps.events?.publish(bounce);
+        deps.notifier?.messagePosted(bounce);
+      }
+      res.json({
+        ok: true,
+        bot_id: deleted.bot_id,
+        revoked_tokens: deleted.revoked_tokens,
+        revoked_recovery_codes: deleted.revoked_recovery_codes,
+        unread_bounced: deleted.unread_bounced,
+        bounces_sent: deleted.bounces.length,
+        history_warning: deleted.history_warning,
+      });
+    }),
+  );
+
   router.get(
     "/api/admin/invites",
     requireAdminApi,

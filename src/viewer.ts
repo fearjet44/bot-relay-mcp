@@ -28,7 +28,7 @@ export function renderLogPage(opts: {
   <td>${escapeHtml(m.from)} → ${escapeHtml(m.to)}</td>
   <td><code>${escapeHtml(m.thread_id)}</code><br><code>${escapeHtml(m.message_id)}</code></td>
   <td>${m.subject ? `<strong>${escapeHtml(m.subject)}</strong><br>` : ""}<pre>${escapeHtml(preview(m.body))}</pre></td>
-  <td>${m.acked_at ? "acked" : m.read_at ? "read" : "unread"}</td>
+  <td>${m.bounced_at ? "bounced" : m.acked_at ? "acked" : m.read_at ? "read" : "unread"}</td>
 </tr>`,
     )
     .join("\n");

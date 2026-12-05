@@ -95,13 +95,21 @@ export class Notifier {
     const result = await this.attempt(target, body, "relay.test");
     const durationMs = Date.now() - started;
     const status = result.ok ? "delivered" : "failed";
-    this.store.recordWebhookOutcome(botId, `test_${status}:${result.detail}`);
+    this.store.recordWebhookOutcome(botId, `test_${status}:${result.detail}`, result.ok);
     try {
       this.store.audit(botId, "notify.test", [], status, result.detail);
     } catch {
       // Ignore if DB closing.
     }
     return { ok: result.ok, detail: result.detail, durationMs };
+  }
+
+  /** Cancels any pending coalesced delivery batch for a removed bot. */
+  cancelBot(botId: string): void {
+    const batch = this.pending.get(botId);
+    if (!batch) return;
+    this.pending.delete(botId);
+    clearTimeout(batch.timer);
   }
 
   /** Sends any coalescing batches now and waits for every delivery (including retries) to finish. */
@@ -154,7 +162,7 @@ export class Notifier {
     const status = result.ok ? "delivered" : "failed";
     const detail = `${result.detail} attempts=${attempts}`;
     if (this.log) console.log(`notify bot=${to} ${status} ${detail} messages=${messageIds.length}`);
-    this.store.recordWebhookOutcome(to, `${status}:${result.detail}`);
+    this.store.recordWebhookOutcome(to, `${status}:${result.detail}`, result.ok);
     try {
       this.store.audit(to, "notify", messageIds, status, detail);
     } catch {

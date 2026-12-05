@@ -121,6 +121,8 @@ export function createBotApp(deps: AppDeps): express.Express {
         mcp_url: `${base}/mcp`,
         events_url: `${base}/events`,
         webhook: result.webhook,
+        inherited_history: result.inherited_history,
+        ...(result.history_warning ? { history_warning: result.history_warning } : {}),
       });
     } catch (err) {
       if (err instanceof RelayError) {

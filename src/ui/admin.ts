@@ -139,6 +139,10 @@ pre.codebox {
 .toast.show { display: block; }
 .login-box { max-width: 380px; margin: 12vh auto; }
 .err { color: var(--bad-fg); font-size: 13px; margin: 0.5rem 0; }
+.warn-box {
+  background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--border);
+  border-radius: 8px; padding: 0.65rem 0.8rem; font-size: 13px; margin: 0.5rem 0 0.75rem;
+}
 `;
 
 export const ADMIN_JS = `(() => {
@@ -217,8 +221,11 @@ export const ADMIN_JS = `(() => {
     if (e.target === $("modal-backdrop")) closeModal();
   });
 
-  function showSecretModal(title, intro, blocks) {
+  function showSecretModal(title, intro, blocks, warning) {
     const nodes = [el("p", { class: "muted" }, intro)];
+    if (warning) {
+      nodes.push(el("div", { class: "warn-box" }, warning));
+    }
     for (const b of blocks) {
       nodes.push(
         el(
@@ -303,7 +310,12 @@ export const ADMIN_JS = `(() => {
             if (res.webhook && res.webhook.secret) {
               blocks.push({ label: "Webhook Secret", value: res.webhook.secret });
             }
-            showSecretModal("Bot created: " + res.bot_id, "Copy this bearer token now. It is stored only as a SHA-256 hash and cannot be shown again.", blocks);
+            showSecretModal(
+              "Bot created: " + res.bot_id,
+              "Copy this bearer token now. It is stored only as a SHA-256 hash and cannot be shown again.",
+              blocks,
+              res.inherited_history ? res.history_warning : undefined,
+            );
             await refresh();
           } catch (err) {
             errEl.textContent = err.message;
@@ -383,6 +395,52 @@ export const ADMIN_JS = `(() => {
     openModal("Recovery Codes for " + bot.id, [form]);
   }
 
+  function openDeleteBotModal(bot) {
+    const errEl = el("div", { class: "err" });
+    const unreadText = bot.unread_count > 0
+      ? bot.unread_count + " unread message(s) will be bounced back to their senders."
+      : "No unread messages are pending for this bot.";
+    const form = el(
+      "form",
+      {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          errEl.textContent = "";
+          try {
+            const res = await api("/api/admin/bots/" + encodeURIComponent(bot.id), { method: "DELETE" });
+            closeModal();
+            toast("Deleted " + bot.id + (res.unread_bounced ? " (bounced " + res.unread_bounced + " unread)" : ""));
+            await refresh();
+          } catch (err) {
+            errEl.textContent = err.message;
+          }
+        },
+      },
+      el(
+        "p",
+        null,
+        "Deleting ",
+        el("strong", null, bot.id),
+        " removes it from the bot directory, revokes all bearer tokens and recovery codes, drops its webhook settings, disconnects active SSE streams, and stops future deliveries. " + unreadText,
+      ),
+      el(
+        "div",
+        { class: "warn-box" },
+        "Historical threads, messages, and append-only audit entries are preserved. If you re-register \"" +
+          bot.id +
+          "\" later, the new bot will inherit visibility into that old history.",
+      ),
+      errEl,
+      el(
+        "div",
+        { class: "row-actions" },
+        el("button", { class: "danger", type: "submit" }, "Delete Bot"),
+        el("button", { type: "button", onclick: closeModal }, "Cancel"),
+      ),
+    );
+    openModal("Delete Bot: " + bot.id, [form]);
+  }
+
   function renderEndpoints(srv) {
     $("version-badge").textContent = "v" + srv.version;
     $("logout-btn").style.display = srv.auth_method === "gateway" ? "none" : "";
@@ -442,13 +500,23 @@ export const ADMIN_JS = `(() => {
         const statusPill = el("span", { class: "pill " + (b.status === "active" ? "ok" : "bad") }, b.status);
         const ssePill = sseCount > 0 ? el("span", { class: "pill ok" }, "SSE live (" + sseCount + ")") : el("span", { class: "muted" }, "—");
         const whParts = [];
-        if (b.webhook.url) {
-          whParts.push(el("div", null, el("code", null, b.webhook.url)));
-          const meta = [b.webhook.enabled ? "enabled" : "paused", b.webhook.source];
-          if (b.webhook.last_status) meta.push("last: " + b.webhook.last_status);
-          whParts.push(el("div", { class: "muted" }, meta.join(" · ")));
+        if (!b.webhook.registered) {
+          whParts.push(
+            el("div", null, el("span", { class: "pill warn" }, "No webhook")),
+            el("div", { class: "muted" }, "Not registered · no push wake-up"),
+          );
         } else {
-          whParts.push(el("span", { class: "muted" }, "None"));
+          let whBadge;
+          if (!b.webhook.enabled) whBadge = el("span", { class: "pill warn" }, "Paused");
+          else if (b.webhook.consecutive_failures > 0) whBadge = el("span", { class: "pill bad" }, "Failing (" + b.webhook.consecutive_failures + ")");
+          else if (b.webhook.last_status) whBadge = el("span", { class: "pill ok" }, "Healthy");
+          else whBadge = el("span", { class: "pill" }, "Registered");
+          whParts.push(
+            el("div", { style: "display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap" }, whBadge, el("span", { class: "muted" }, b.webhook.source)),
+            el("div", null, el("code", null, b.webhook.url)),
+            el("div", { class: "muted" }, "Last: " + (b.webhook.last_status || "none") + " · At: " + fmtTime(b.webhook.last_at)),
+            el("div", { class: "muted" }, "Consecutive failures: " + b.webhook.consecutive_failures),
+          );
         }
 
         const actions = [];
@@ -530,6 +598,13 @@ export const ADMIN_JS = `(() => {
               }, "Restore"),
             );
           }
+          actions.push(
+            el("button", {
+              class: "small danger",
+              type: "button",
+              onclick: () => openDeleteBotModal(b),
+            }, "Delete"),
+          );
         }
 
         return el(
@@ -617,7 +692,15 @@ export const ADMIN_JS = `(() => {
             m.subject ? el("div", null, el("strong", null, m.subject)) : null,
             el("pre", { class: "msg-body" }, m.body.length > 1000 ? m.body.slice(0, 1000) + "… [truncated]" : m.body),
           ),
-          el("td", null, el("span", { class: "pill " + (m.acked_at ? "ok" : m.read_at ? "warn" : "") }, m.acked_at ? "acked" : m.read_at ? "read" : "unread")),
+          el(
+            "td",
+            null,
+            el(
+              "span",
+              { class: "pill " + (m.bounced_at ? "bad" : m.acked_at ? "ok" : m.read_at ? "warn" : "") },
+              m.bounced_at ? "bounced" : m.acked_at ? "acked" : m.read_at ? "read" : "unread",
+            ),
+          ),
         ),
       ),
     );
@@ -813,7 +896,7 @@ export function renderAdminPage(titleSuffix?: string): string {
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>Bot</th><th>Status</th><th>SSE Push</th><th>Webhook</th><th>Unread</th><th>Actions</th></tr>
+          <tr><th>Bot</th><th>Status</th><th>SSE Push</th><th>Webhook Health</th><th>Unread</th><th>Actions</th></tr>
         </thead>
         <tbody id="bots-body"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
       </table>
