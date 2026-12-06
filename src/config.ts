@@ -25,6 +25,18 @@ export interface BootstrapInviteConfig {
   botId: string | null;
 }
 
+export interface HumanSeatConfig {
+  id: string;
+  displayName?: string | undefined;
+}
+
+export interface CfAccessConfig {
+  teamDomain: string;
+  jwksUrl: string;
+  aud: string;
+  allowedEmails: string[];
+}
+
 export interface Config {
   host: string;
   port: number;
@@ -42,6 +54,8 @@ export interface Config {
   encryptionKey: string | undefined;
   bootstrapInviteCode: string | undefined;
   bootstrapInvite: BootstrapInviteConfig | undefined;
+  humanSeat: HumanSeatConfig | undefined;
+  cfAccess: CfAccessConfig | undefined;
   webhookPolicy: WebhookPolicy;
   maxBodyBytes: number;
   maxSubjectChars: number;
@@ -209,6 +223,30 @@ function parsePublicUrl(raw: string | undefined, hostname: string | undefined): 
   return normalizePublicUrl(trimmed, "PUBLIC_URL");
 }
 
+function normalizeCfTeamDomain(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw new ConfigError("CF_ACCESS_TEAM_DOMAIN must be a valid https:// team domain");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new ConfigError("CF_ACCESS_TEAM_DOMAIN must use https://");
+  }
+  if (!parsed.hostname) {
+    throw new ConfigError("CF_ACCESS_TEAM_DOMAIN must include a hostname");
+  }
+  if (parsed.username || parsed.password) {
+    throw new ConfigError("CF_ACCESS_TEAM_DOMAIN must not embed credentials");
+  }
+  if ((parsed.pathname && parsed.pathname !== "/") || parsed.search || parsed.hash) {
+    throw new ConfigError("CF_ACCESS_TEAM_DOMAIN must not include a path, query string, or fragment");
+  }
+  return parsed.origin;
+}
+
 const MIN_INVITE_TTL_SECONDS = 60;
 const MAX_INVITE_TTL_SECONDS = 365 * 86400;
 const DEFAULT_BOOTSTRAP_INVITE_TTL_SECONDS = 24 * 3600;
@@ -284,6 +322,52 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       }
     : undefined;
 
+  const humanSeatIdRaw = env.HUMAN_SEAT_ID?.trim() || undefined;
+  let humanSeat: HumanSeatConfig | undefined;
+  if (humanSeatIdRaw) {
+    if (!BOT_ID_PATTERN.test(humanSeatIdRaw)) {
+      throw new ConfigError(`HUMAN_SEAT_ID "${humanSeatIdRaw}" must match ${BOT_ID_PATTERN}`);
+    }
+    if (humanSeatIdRaw === "relay") {
+      throw new ConfigError('HUMAN_SEAT_ID "relay" is reserved for relay system messages');
+    }
+    if (bots.some((b) => b.id === humanSeatIdRaw)) {
+      throw new ConfigError(`HUMAN_SEAT_ID "${humanSeatIdRaw}" conflicts with a bot id in BOTS`);
+    }
+    const humanDisplayRaw = env.HUMAN_DISPLAY_NAME?.trim();
+    if (humanDisplayRaw && humanDisplayRaw.length > 100) {
+      throw new ConfigError("HUMAN_DISPLAY_NAME must be at most 100 characters");
+    }
+    humanSeat = {
+      id: humanSeatIdRaw,
+      ...(humanDisplayRaw ? { displayName: humanDisplayRaw } : {}),
+    };
+  }
+
+  const cfTeamRaw = env.CF_ACCESS_TEAM_DOMAIN?.trim() || "";
+  const cfAudRaw = env.CF_ACCESS_AUD?.trim() || "";
+  if (Boolean(cfTeamRaw) !== Boolean(cfAudRaw)) {
+    throw new ConfigError("CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD must both be set when configuring Cloudflare Access");
+  }
+  let cfAccess: CfAccessConfig | undefined;
+  if (cfTeamRaw && cfAudRaw) {
+    const teamDomain = normalizeCfTeamDomain(cfTeamRaw);
+    const cfJwksRaw = env.CF_ACCESS_JWKS_URL?.trim();
+    const jwksUrl = cfJwksRaw
+      ? normalizePublicUrl(cfJwksRaw, "CF_ACCESS_JWKS_URL")
+      : `${teamDomain}/cdn-cgi/access/certs`;
+    const allowedEmails = (env.CF_ACCESS_ALLOWED_EMAILS ?? "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length > 0);
+    cfAccess = {
+      teamDomain,
+      jwksUrl,
+      aud: cfAudRaw,
+      allowedEmails,
+    };
+  }
+
   return {
     host,
     port,
@@ -300,6 +384,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     encryptionKey: env.ENCRYPTION_KEY?.trim() || env.APP_SEED?.trim() || undefined,
     bootstrapInviteCode,
     bootstrapInvite,
+    humanSeat,
+    cfAccess,
     webhookPolicy,
     maxBodyBytes: intFromEnv(env, "MAX_BODY_BYTES", 32 * 1024, 1, 1024 * 1024),
     maxSubjectChars: intFromEnv(env, "MAX_SUBJECT_CHARS", 200, 1, 2000),

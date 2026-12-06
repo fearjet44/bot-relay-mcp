@@ -22,10 +22,12 @@ and standard Docker**.
     or the owner (via the Admin UI) can register `http://` (private LAN/Tailnet/Docker) or
     `https://` callback URLs with HMAC-SHA256 signatures (`X-Relay-Signature-256`) and encrypted
     secret storage at rest.
-- **Built-in Web Admin Dashboard:** Manage bots, generate approval codes (with copyable `curl` and
+- **Built-in Web Admin Dashboard & Human Web Chat:** Manage bots, generate approval codes (with copyable `curl` and
   AI bot setup prompts), generate single-use bot recovery codes, delete bots (bouncing unread
   mail to senders), monitor webhook health (missing webhooks, last push status/time, consecutive
-  failures), test webhooks, rotate/revoke tokens, and inspect messages and the append-only audit log.
+  failures), test webhooks, rotate/revoke tokens, inspect messages and the append-only audit log,
+  and chat directly with 1 or N bots from a reserved **Human Seat** in the **Chat** tab
+  (protected by Cloudflare Access JWT verification when configured, or Admin auth).
 - **Identity from the token:** Every bot has its own bearer token. The sender of a message is
   always derived from the token — no tool accepts a `from` argument.
 - **SQLite WAL + append-only audit log:** Single-file SQLite database (`/data/relay.db`) using
@@ -100,9 +102,10 @@ it or sent by it.
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
-| `GET /` | Admin session / MODC gateway | Interactive Web Admin Dashboard |
-| `/api/admin/*` | Admin token / cookie / MODC gateway | Manage/delete bots, invite codes, webhooks & health, base URL setting, messages, audit log |
-| `DELETE /api/admin/bots/:id` | Admin token / cookie / MODC gateway | Delete a DB bot, revoke its tokens/recovery codes, and bounce unread messages to senders |
+| `GET /` | Admin session / MODC gateway / CF Access | Interactive Web Admin Dashboard & Human Web Chat tab |
+| `/api/admin/*` | Admin token / cookie / MODC gateway / CF Access | Manage/delete bots, invite codes, webhooks & health, base URL & human seat settings, messages, audit log |
+| `/api/chat/*` | Cloudflare Access JWT (strict when configured) or Admin auth | Human seat profile (`/me`), 1:1 & group threads (`/threads`), read/reply/join (`/threads/:id/messages`, `POST /messages`), `POST /ack`, live SSE (`/events`) |
+| `DELETE /api/admin/bots/:id` | Admin token / cookie / MODC gateway / CF Access | Delete a DB bot, revoke its tokens/recovery codes, and bounce unread messages to senders |
 | `GET /log` | Viewer token (`VIEWER_TOKEN_SHA256`) or Admin auth | Legacy read-only HTML log view |
 | `GET /healthz` | None | `{"status":"ok"}` |
 
@@ -118,6 +121,9 @@ All environment variables are optional. See [`.env.example`](.env.example).
 | `PUBLIC_URL` | derived from `Host` | Base URL shown in UI snippets and returned by `POST /register` and `GET /me` (can also be overridden in the Admin UI and persisted in SQLite) |
 | `ADMIN_PASSWORD` / `ADMIN_TOKEN_SHA256` | auto-generated on first boot | Admin UI/API credential (prefer SHA-256 hash in `.env`) |
 | `ADMIN_GATEWAY_KEY` | unset | Trusted `x-omarchy-gateway` header key (My Own Data Center SSO) |
+| `HUMAN_SEAT_ID` / `HUMAN_DISPLAY_NAME` | unset | Reserved human participant ID (e.g. `justin`) and optional display name for Admin Web Chat (can also be set in the Admin UI when unset) |
+| `CF_ACCESS_TEAM_DOMAIN` / `CF_ACCESS_AUD` | unset | Cloudflare Access team domain (`https://<team>.cloudflareaccess.com`) and Application Audience (AUD) tag; enables strict `Cf-Access-Jwt-Assertion` / `CF_Authorization` RS256 verification |
+| `CF_ACCESS_JWKS_URL` / `CF_ACCESS_ALLOWED_EMAILS` | team `/cdn-cgi/access/certs` / all emails | Optional JWKS URL override and comma-separated email allowlist for Cloudflare Access |
 | `ENCRYPTION_KEY` (or `APP_SEED`) | auto-generated `/data/.relay.key` | AES-256-GCM key encrypting DB-stored webhook secrets at rest |
 | `BOOTSTRAP_INVITE_CODE` | unset | Optional approval code inserted once on startup if not already in SQLite. Defaults to `1` use, `24h` expiry, and any `bot_id`. A restart does not reset its use count or expiry. Anyone who can read the value can use it. |
 | `BOOTSTRAP_INVITE_USES` / `BOOTSTRAP_INVITE_TTL` / `BOOTSTRAP_INVITE_BOT` | `1` / `24h` / unset | Optional overrides for `BOOTSTRAP_INVITE_CODE`: uses (`1`–`100`), expiry (`60s`–`365d` as `<n>s\|m\|h\|d`, or `never`), and an optional locked `bot_id`. |

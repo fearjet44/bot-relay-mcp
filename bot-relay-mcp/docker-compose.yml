@@ -13,6 +13,11 @@ services:
       ENCRYPTION_KEY: ${APP_SEED:-}
       PUBLIC_URL: ${PUBLIC_URL:-http://${SERVER_IP:-localhost}:8780}
       WEBHOOK_ALLOW_HTTP: private
+      HUMAN_SEAT_ID: ${HUMAN_SEAT_ID:-}
+      HUMAN_DISPLAY_NAME: ${HUMAN_DISPLAY_NAME:-}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+      CF_ACCESS_ALLOWED_EMAILS: ${CF_ACCESS_ALLOWED_EMAILS:-}
     volumes:
       - ${APP_DATA_DIR:-.}/data:/data
     ports:

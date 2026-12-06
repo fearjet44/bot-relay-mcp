@@ -143,12 +143,88 @@ pre.codebox {
   background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--border);
   border-radius: 8px; padding: 0.65rem 0.8rem; font-size: 13px; margin: 0.5rem 0 0.75rem;
 }
+.chat-layout {
+  display: grid; grid-template-columns: 300px 1fr; gap: 1rem; min-height: 520px; align-items: stretch;
+}
+.chat-sidebar {
+  display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); overflow: hidden;
+}
+.chat-scope {
+  display: flex; gap: 0.35rem; padding: 0.5rem; border-bottom: 1px solid var(--border); background: var(--card);
+}
+.chat-scope button { flex: 1; font-size: 12.5px; padding: 0.32rem 0.5rem; }
+.chat-scope button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.chat-threads { flex: 1; overflow-y: auto; max-height: 460px; }
+.chat-thread-item {
+  display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border);
+  border-radius: 0; background: transparent; padding: 0.65rem 0.75rem; cursor: pointer;
+}
+.chat-thread-item:hover { background: var(--code-bg); border-color: var(--border); }
+.chat-thread-item.active { background: var(--card); box-shadow: inset 3px 0 0 var(--accent); }
+.chat-thread-title { font-weight: 600; font-size: 13.5px; display: flex; justify-content: space-between; gap: 0.4rem; align-items: center; }
+.chat-thread-meta { font-size: 12px; color: var(--muted); margin-top: 0.2rem; display: flex; justify-content: space-between; gap: 0.4rem; }
+.chat-main {
+  display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); min-height: 520px; overflow: hidden;
+}
+.chat-conv-head {
+  padding: 0.75rem 0.9rem; border-bottom: 1px solid var(--border); background: var(--card);
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem; flex-wrap: wrap;
+}
+.chat-messages {
+  flex: 1; overflow-y: auto; padding: 0.85rem; display: flex; flex-direction: column; gap: 0.65rem; max-height: 380px;
+}
+.chat-bubble {
+  max-width: 82%; border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem 0.75rem;
+  background: var(--card); align-self: flex-start;
+}
+.chat-bubble.out {
+  align-self: flex-end; border-color: var(--accent);
+}
+.chat-bubble.sys {
+  align-self: center; max-width: 92%; background: var(--warn-bg); color: var(--warn-fg);
+}
+.chat-bubble-head {
+  display: flex; gap: 0.5rem; justify-content: space-between; align-items: center; font-size: 12px;
+  color: var(--muted); margin-bottom: 0.3rem; flex-wrap: wrap;
+}
+.chat-bubble-receipts {
+  display: flex; gap: 0.25rem; flex-wrap: wrap; margin-top: 0.4rem;
+}
+.chat-composer {
+  display: flex; gap: 0.5rem; padding: 0.65rem; border-top: 1px solid var(--border); background: var(--card); align-items: flex-end;
+}
+.chat-composer textarea {
+  flex: 1; font: inherit; padding: 0.45rem 0.65rem; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); min-height: 54px; max-height: 160px; resize: vertical;
+}
+.chat-check-list {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 0.4rem;
+  max-height: 180px; overflow-y: auto; padding: 0.5rem; border: 1px solid var(--border); border-radius: 7px; background: var(--bg);
+}
+@media (max-width: 760px) {
+  .chat-layout { grid-template-columns: 1fr; }
+  .chat-threads { max-height: 220px; }
+}
 `;
 
 export const ADMIN_JS = `(() => {
   const $ = (id) => document.getElementById(id);
   let state = null;
   let activeTab = "bots";
+  let chatState = {
+    me: null,
+    scope: "mine",
+    threads: [],
+    activeThreadId: null,
+    activeThread: null,
+    messages: [],
+    authError: null,
+    sending: false,
+  };
+  let chatEventSource = null;
+  let chatStreamSeatId = null;
 
   function toast(msg) {
     const el = $("toast");
@@ -443,7 +519,7 @@ export const ADMIN_JS = `(() => {
 
   function renderEndpoints(srv) {
     $("version-badge").textContent = "v" + srv.version;
-    $("logout-btn").style.display = srv.auth_method === "gateway" ? "none" : "";
+    $("logout-btn").style.display = (srv.auth_method === "gateway" || srv.auth_method === "cf-access") ? "none" : "";
     const badge = $("baseurl-badge");
     if (srv.public_url_source === "db") {
       badge.className = "pill ok";
@@ -739,6 +815,422 @@ export const ADMIN_JS = `(() => {
     );
   }
 
+  async function chatApi(path, opts = {}) {
+    const headers = Object.assign({ "X-Requested-With": "bot-relay-ui" }, opts.headers || {});
+    if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await fetch(path, Object.assign({}, opts, { headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined }));
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      const err = new Error(data.message || data.error || "Chat authentication required (" + res.status + ")");
+      err.authStatus = res.status;
+      err.code = data.error;
+      throw err;
+    }
+    if (!res.ok) throw new Error(data.message || data.error || "Request failed (" + res.status + ")");
+    return data;
+  }
+
+  function updateChatUnreadBadge(count) {
+    const badge = $("chat-unread-badge");
+    if (!badge) return;
+    if (count > 0) {
+      badge.textContent = String(count);
+      badge.style.display = "";
+    } else {
+      badge.textContent = "";
+      badge.style.display = "none";
+    }
+  }
+
+  function disconnectChatEvents() {
+    if (chatEventSource) {
+      chatEventSource.close();
+      chatEventSource = null;
+      chatStreamSeatId = null;
+    }
+  }
+
+  function connectChatEvents(seatId) {
+    if (!seatId || chatState.authError) {
+      disconnectChatEvents();
+      return;
+    }
+    if (chatEventSource && chatStreamSeatId === seatId) return;
+    disconnectChatEvents();
+    chatStreamSeatId = seatId;
+    const es = new EventSource("/api/chat/events");
+    chatEventSource = es;
+    es.addEventListener("ready", (ev) => {
+      try {
+        const d = JSON.parse(ev.data);
+        updateChatUnreadBadge(d.unread_count || 0);
+      } catch {
+        // Ignore parse error.
+      }
+    });
+    es.addEventListener("message", async () => {
+      try {
+        await refreshChatThreads();
+        if (chatState.activeThreadId) {
+          await openChatThread(chatState.activeThreadId, false);
+        }
+      } catch {
+        // Ignore transient refresh failure; user can hit Refresh.
+      }
+    });
+  }
+
+  function openHumanSeatModal() {
+    const current = (state && state.human_seat) || (chatState.me && chatState.me.seat);
+    const idInput = el("input", {
+      type: "text",
+      placeholder: "e.g. justin (leave blank to disable)",
+      pattern: "[a-z0-9][a-z0-9-]{0,62}",
+      value: current ? current.id : "",
+      style: "width:100%",
+    });
+    const nameInput = el("input", {
+      type: "text",
+      placeholder: "Optional display name (e.g. Justin)",
+      value: current && current.display_name ? current.display_name : "",
+      style: "width:100%",
+    });
+    const errEl = el("div", { class: "err" });
+    const form = el(
+      "form",
+      {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          errEl.textContent = "";
+          try {
+            const rawId = idInput.value.trim();
+            await api("/api/admin/settings/human-seat", {
+              method: "PUT",
+              body: {
+                id: rawId || null,
+                display_name: nameInput.value.trim() || null,
+              },
+            });
+            closeModal();
+            toast(rawId ? "Human seat set to " + rawId : "Human seat disabled");
+            await refresh();
+          } catch (err) {
+            errEl.textContent = err.message;
+          }
+        },
+      },
+      el("p", { class: "muted" }, "Reserve a participant ID for the human web chat on the Admin port. Bots cannot register or authenticate with this ID."),
+      el("div", { class: "field", style: "margin-bottom:0.75rem" }, el("label", null, "Human Seat ID (lowercase, digits, dashes)"), idInput),
+      el("div", { class: "field", style: "margin-bottom:0.75rem" }, el("label", null, "Display Name (optional)"), nameInput),
+      errEl,
+      el("div", { class: "row-actions" }, el("button", { class: "primary", type: "submit" }, "Save Human Seat")),
+    );
+    openModal("Human Seat Configuration", [form]);
+  }
+
+  function openNewChatModal() {
+    const me = chatState.me;
+    if (!me || !me.enabled) return;
+    const peers = me.peers || [];
+    const checkboxes = peers.map((p) => {
+      const cb = el("input", { type: "checkbox", value: p });
+      return { id: p, cb, label: el("label", { style: "display:flex;gap:0.4rem;align-items:center;font-size:13px" }, cb, el("code", null, p)) };
+    });
+    const subjectInput = el("input", { type: "text", placeholder: "Optional subject (e.g. Daily sync)", style: "width:100%" });
+    const bodyInput = el("textarea", {
+      required: "true",
+      placeholder: "Write your message to the selected bot(s)…",
+      style: "width:100%;min-height:90px;font:inherit;padding:0.45rem 0.65rem;border-radius:7px;border:1px solid var(--border);background:var(--bg);color:var(--text)",
+    });
+    const errEl = el("div", { class: "err" });
+    const form = el(
+      "form",
+      {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          errEl.textContent = "";
+          const selected = checkboxes.filter((item) => item.cb.checked).map((item) => item.id);
+          if (!selected.length) {
+            errEl.textContent = "Select at least one bot recipient.";
+            return;
+          }
+          const body = bodyInput.value;
+          if (!body.length) {
+            errEl.textContent = "Message body cannot be empty.";
+            return;
+          }
+          try {
+            const res = await chatApi("/api/chat/messages", {
+              method: "POST",
+              body: {
+                to: selected.length === 1 ? selected[0] : selected,
+                subject: subjectInput.value.trim() || undefined,
+                body,
+              },
+            });
+            closeModal();
+            toast("Started chat with " + res.recipients.join(", "));
+            chatState.scope = "mine";
+            await refreshChatThreads();
+            await openChatThread(res.thread_id, true);
+          } catch (err) {
+            errEl.textContent = err.message;
+          }
+        },
+      },
+      el(
+        "div",
+        { class: "field", style: "margin-bottom:0.75rem" },
+        el("label", null, "Recipients (select 1 for 1:1 or 2+ for a group thread)"),
+        checkboxes.length
+          ? el("div", { class: "chat-check-list" }, ...checkboxes.map((c) => c.label))
+          : el("div", { class: "muted" }, "No active bots available yet."),
+      ),
+      el("div", { class: "field", style: "margin-bottom:0.75rem" }, el("label", null, "Subject (optional)"), subjectInput),
+      el("div", { class: "field", style: "margin-bottom:0.75rem" }, el("label", null, "Message"), bodyInput),
+      errEl,
+      el("div", { class: "row-actions" }, el("button", { class: "primary", type: "submit", disabled: peers.length ? null : "true" }, "Send Message")),
+    );
+    openModal("New Chat (" + me.seat.id + ")", [form]);
+  }
+
+  async function refreshChatThreads() {
+    const data = await chatApi("/api/chat/threads?scope=" + encodeURIComponent(chatState.scope));
+    chatState.threads = data.threads || [];
+    if (chatState.scope === "mine") {
+      const totalUnread = chatState.threads.reduce((sum, t) => sum + (t.unread_count || 0), 0);
+      updateChatUnreadBadge(totalUnread);
+    }
+    renderChatThreads();
+  }
+
+  async function openChatThread(threadId, markRead = true) {
+    if (!threadId) return;
+    chatState.activeThreadId = threadId;
+    renderChatThreads();
+    const data = await chatApi(
+      "/api/chat/threads/" + encodeURIComponent(threadId) + "/messages?limit=100&mark_read=" + (markRead ? "true" : "false"),
+    );
+    chatState.activeThread = data.thread;
+    chatState.messages = data.messages || [];
+    if (data.marked_read > 0) {
+      await refreshChatThreads();
+    }
+    renderChatConversation();
+  }
+
+  function renderChatThreads() {
+    const listEl = $("chat-thread-list");
+    if (!listEl) return;
+    if (!chatState.threads.length) {
+      listEl.replaceChildren(
+        el("div", { class: "muted", style: "padding:0.85rem" }, chatState.scope === "mine" ? "No threads yet. Click + New Chat to start one." : "No threads in relay yet."),
+      );
+      return;
+    }
+    const seatId = chatState.me && chatState.me.seat ? chatState.me.seat.id : "";
+    listEl.replaceChildren(
+      ...chatState.threads.map((t) => {
+        const others = (t.participants || []).filter((p) => p !== seatId);
+        const label = t.subject || (others.length ? others.join(", ") : t.participants.join(", "));
+        const badges = [];
+        if (t.unread_count > 0) badges.push(el("span", { class: "pill warn" }, String(t.unread_count)));
+        if (!t.is_participant) badges.push(el("span", { class: "pill" }, "bot thread"));
+        return el(
+          "button",
+          {
+            type: "button",
+            class: "chat-thread-item" + (t.thread_id === chatState.activeThreadId ? " active" : ""),
+            onclick: () => openChatThread(t.thread_id, true).catch((err) => toast(err.message)),
+          },
+          el("div", { class: "chat-thread-title" }, el("span", null, label), el("span", { style: "display:flex;gap:0.25rem" }, ...badges)),
+          el(
+            "div",
+            { class: "chat-thread-meta" },
+            el("span", null, (t.participants || []).join(", ")),
+            el("span", null, String(t.message_count) + " msg"),
+          ),
+        );
+      }),
+    );
+  }
+
+  function renderChatConversation() {
+    const mainEl = $("chat-main");
+    if (!mainEl) return;
+    const t = chatState.activeThread;
+    if (!t) {
+      mainEl.replaceChildren(el("div", { class: "muted", style: "padding:1.25rem" }, "Select a thread on the left or start a new chat."));
+      return;
+    }
+    const seatId = chatState.me && chatState.me.seat ? chatState.me.seat.id : "";
+    const msgContainer = el("div", { class: "chat-messages" });
+    if (!chatState.messages.length) {
+      msgContainer.appendChild(el("div", { class: "muted" }, "No messages in this thread yet."));
+    } else {
+      for (const m of chatState.messages) {
+        const isOut = m.from === seatId;
+        const isSys = m.from === "relay";
+        const rcpts = (m.receipts || []).map((r) => {
+          const st = r.bounced_at ? "bounced" : r.acked_at ? "acked" : r.read_at ? "read" : "unread";
+          const cls = r.bounced_at ? "bad" : r.acked_at ? "ok" : r.read_at ? "warn" : "";
+          return el("span", { class: "pill " + cls }, r.bot_id + ": " + st);
+        });
+        const bubble = el(
+          "div",
+          { class: "chat-bubble" + (isOut ? " out" : "") + (isSys ? " sys" : "") },
+          el(
+            "div",
+            { class: "chat-bubble-head" },
+            el("strong", null, m.from + " → " + m.to),
+            el("span", null, fmtTime(m.created_at)),
+          ),
+          m.subject ? el("div", { style: "font-weight:600;margin-bottom:0.25rem" }, m.subject) : null,
+          el("pre", { class: "msg-body" }, m.body),
+          rcpts.length ? el("div", { class: "chat-bubble-receipts" }, ...rcpts) : null,
+        );
+        msgContainer.appendChild(bubble);
+      }
+    }
+
+    const replyInput = el("textarea", {
+      placeholder: t.is_participant ? "Reply to " + t.participants.filter((p) => p !== seatId).join(", ") + "… (Ctrl/Cmd+Enter to send)" : "Reply to join this bot thread… (Ctrl/Cmd+Enter to send)",
+    });
+    const sendBtn = el("button", { class: "primary", type: "submit" }, t.is_participant ? "Send" : "Join & Send");
+    const sendReply = async () => {
+      if (chatState.sending) return;
+      const body = replyInput.value;
+      if (!body.trim()) return;
+      chatState.sending = true;
+      sendBtn.disabled = true;
+      try {
+        const res = await chatApi("/api/chat/messages", {
+          method: "POST",
+          body: { thread_id: t.thread_id, body },
+        });
+        replyInput.value = "";
+        if (res.joined_thread) toast("Joined thread and sent message");
+        await refreshChatThreads();
+        await openChatThread(t.thread_id, true);
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        chatState.sending = false;
+        sendBtn.disabled = false;
+      }
+    };
+    replyInput.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        void sendReply();
+      }
+    });
+
+    const composer = el(
+      "form",
+      {
+        class: "chat-composer",
+        onsubmit: (e) => {
+          e.preventDefault();
+          void sendReply();
+        },
+      },
+      replyInput,
+      sendBtn,
+    );
+
+    const head = el(
+      "div",
+      { class: "chat-conv-head" },
+      el(
+        "div",
+        null,
+        el("strong", null, t.subject || "Conversation"),
+        el("div", { class: "muted" }, "Participants: " + t.participants.join(", ") + " · ID: " + t.thread_id),
+      ),
+      !t.is_participant ? el("span", { class: "pill warn" }, "Bot thread (replying joins you)") : null,
+    );
+
+    mainEl.replaceChildren(head, msgContainer, composer);
+    msgContainer.scrollTop = msgContainer.scrollHeight;
+  }
+
+  function renderChatPanel() {
+    const headerMeta = $("chat-seat-meta");
+    const banner = $("chat-banner");
+    const shell = $("chat-shell");
+    const newBtn = $("chat-new-btn");
+    const cfgBtn = $("chat-seat-config-btn");
+
+    if (chatState.authError) {
+      headerMeta.textContent = "Authentication required";
+      banner.className = "warn-box";
+      banner.style.display = "";
+      banner.textContent = chatState.authError;
+      shell.style.display = "none";
+      newBtn.style.display = "none";
+      cfgBtn.style.display = state && state.human_seat && state.human_seat.source === "env" ? "none" : "";
+      updateChatUnreadBadge(state ? state.human_unread_count || 0 : 0);
+      return;
+    }
+
+    const me = chatState.me;
+    if (!me || !me.enabled || !me.seat) {
+      headerMeta.textContent = "Human seat not configured";
+      banner.className = "warn-box";
+      banner.style.display = "";
+      banner.textContent = "Configure a human seat ID (e.g. justin) via HUMAN_SEAT_ID or the button above to enable web chat.";
+      shell.style.display = "none";
+      newBtn.style.display = "none";
+      cfgBtn.style.display = "";
+      updateChatUnreadBadge(0);
+      disconnectChatEvents();
+      return;
+    }
+
+    banner.style.display = "none";
+    shell.style.display = "";
+    newBtn.style.display = "";
+    cfgBtn.style.display = me.seat.source === "env" ? "none" : "";
+    const label = me.seat.display_name ? me.seat.display_name + " (" + me.seat.id + ")" : me.seat.id;
+    const viaText = me.auth.via === "cloudflare-access" ? "Cloudflare Access: " + me.auth.identity : "Auth: " + me.auth.via;
+    headerMeta.textContent = label + " · " + viaText + " · " + me.peers.length + " peer(s)";
+    $("chat-scope-mine").classList.toggle("active", chatState.scope === "mine");
+    $("chat-scope-all").classList.toggle("active", chatState.scope === "all");
+    renderChatThreads();
+    renderChatConversation();
+  }
+
+  async function loadChatState() {
+    chatState.authError = null;
+    try {
+      const me = await chatApi("/api/chat/me");
+      chatState.me = me;
+      updateChatUnreadBadge(me.unread_count || 0);
+      if (me.enabled && me.seat) {
+        await refreshChatThreads();
+        if (chatState.activeThreadId) {
+          await openChatThread(chatState.activeThreadId, activeTab === "chat");
+        }
+        connectChatEvents(me.seat.id);
+      } else {
+        chatState.threads = [];
+        chatState.activeThread = null;
+        chatState.activeThreadId = null;
+        chatState.messages = [];
+      }
+    } catch (err) {
+      if (err && err.authStatus) {
+        chatState.authError = err.message;
+        chatState.me = null;
+        disconnectChatEvents();
+      } else {
+        toast(err.message);
+      }
+    }
+    renderChatPanel();
+  }
+
   async function refresh() {
     state = await api("/api/admin/overview");
     renderEndpoints(state.server);
@@ -746,6 +1238,7 @@ export const ADMIN_JS = `(() => {
     renderInvites();
     renderMessages();
     renderAudit();
+    await loadChatState();
   }
 
   $("invite-form").addEventListener("submit", async (e) => {
@@ -825,6 +1318,18 @@ export const ADMIN_JS = `(() => {
   });
 
   $("add-bot-btn").addEventListener("click", openAddBotModal);
+  $("chat-new-btn").addEventListener("click", openNewChatModal);
+  $("chat-seat-config-btn").addEventListener("click", openHumanSeatModal);
+  $("chat-scope-mine").addEventListener("click", () => {
+    chatState.scope = "mine";
+    renderChatPanel();
+    refreshChatThreads().catch((e) => toast(e.message));
+  });
+  $("chat-scope-all").addEventListener("click", () => {
+    chatState.scope = "all";
+    renderChatPanel();
+    refreshChatThreads().catch((e) => toast(e.message));
+  });
   $("refresh-btn").addEventListener("click", () => refresh().then(() => toast("Refreshed")).catch((e) => toast(e.message)));
   $("logout-btn").addEventListener("click", async () => {
     await fetch("/logout", { method: "POST", headers: { "X-Requested-With": "bot-relay-ui" } });
@@ -836,6 +1341,9 @@ export const ADMIN_JS = `(() => {
       activeTab = btn.dataset.tab;
       document.querySelectorAll("nav.tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === activeTab));
       document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "panel-" + activeTab));
+      if (activeTab === "chat" && chatState.activeThreadId) {
+        openChatThread(chatState.activeThreadId, true).catch((e) => toast(e.message));
+      }
     });
   });
 
@@ -894,6 +1402,7 @@ export function renderAdminPage(titleSuffix?: string): string {
 
   <nav class="tabs" role="tablist">
     <button type="button" class="active" data-tab="bots">Bots</button>
+    <button type="button" data-tab="chat">Chat <span id="chat-unread-badge" class="pill warn" style="display:none"></span></button>
     <button type="button" data-tab="invites">Invite Codes</button>
     <button type="button" data-tab="messages">Messages</button>
     <button type="button" data-tab="audit">Audit Log</button>
@@ -910,6 +1419,30 @@ export function renderAdminPage(titleSuffix?: string): string {
         </thead>
         <tbody id="bots-body"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
       </table>
+    </div>
+  </section>
+
+  <section id="panel-chat" class="panel card">
+    <div class="section-head">
+      <div>
+        <h2>Web Chat</h2>
+        <div id="chat-seat-meta" class="muted">Loading…</div>
+      </div>
+      <div class="row-actions">
+        <button id="chat-new-btn" class="primary small" type="button" style="display:none">+ New Chat</button>
+        <button id="chat-seat-config-btn" class="small" type="button">Human Seat Settings</button>
+      </div>
+    </div>
+    <div id="chat-banner" class="warn-box" style="display:none"></div>
+    <div id="chat-shell" class="chat-layout" style="display:none">
+      <div class="chat-sidebar">
+        <div class="chat-scope">
+          <button id="chat-scope-mine" type="button" class="active">My Threads</button>
+          <button id="chat-scope-all" type="button">All Relay Threads</button>
+        </div>
+        <div id="chat-thread-list" class="chat-threads"></div>
+      </div>
+      <div id="chat-main" class="chat-main"></div>
     </div>
   </section>
 

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { generateInviteCode, generateRecoveryCode, generateToken, sha256 } from "./auth.ts";
-import { ConfigError, normalizePublicUrl, type BotEntry, type NotifyTarget } from "./config.ts";
+import { ConfigError, normalizePublicUrl, type BotEntry, type HumanSeatConfig, type NotifyTarget } from "./config.ts";
 import { decryptSecret, encryptSecret } from "./crypto.ts";
 import { transaction } from "./db.ts";
 import {
@@ -33,6 +33,17 @@ export interface RelayStoreOptions {
   webhookPolicy?: WebhookPolicy | undefined;
   envNotify?: ReadonlyMap<string, NotifyTarget> | undefined;
   tokenOverlapSeconds?: number | undefined;
+  humanSeat?: HumanSeatConfig | undefined;
+}
+
+export interface HumanSeatInfo {
+  id: string;
+  display_name: string | null;
+  source: "env" | "db";
+}
+
+export interface HumanThreadView extends ThreadView {
+  is_participant: boolean;
 }
 
 export interface RecipientReceipt {
@@ -367,6 +378,7 @@ export class RelayStore {
   private readonly encryptionKey: Buffer;
   private readonly webhookPolicy: WebhookPolicy;
   private readonly defaultTokenOverlapSeconds: number;
+  private readonly envHumanSeat: HumanSeatConfig | undefined;
   private readonly lastSeenCache = new Map<string, number>();
 
   constructor(
@@ -395,6 +407,7 @@ export class RelayStore {
       this.webhookPolicy = DEFAULT_WEBHOOK_POLICY;
       this.envNotify = new Map();
       this.defaultTokenOverlapSeconds = DEFAULT_TOKEN_OVERLAP_SECONDS;
+      this.envHumanSeat = undefined;
     } else {
       this.now = optsOrNow?.now ?? (() => new Date());
       this.encryptionKey = optsOrNow?.encryptionKey ?? randomBytes(32);
@@ -404,6 +417,7 @@ export class RelayStore {
         optsOrNow?.tokenOverlapSeconds !== undefined
           ? parseOverlapSeconds(optsOrNow.tokenOverlapSeconds)
           : DEFAULT_TOKEN_OVERLAP_SECONDS;
+      this.envHumanSeat = optsOrNow?.humanSeat;
     }
   }
 
@@ -439,6 +453,64 @@ export class RelayStore {
     return active;
   }
 
+  getHumanSeat(): HumanSeatInfo | null {
+    if (this.envHumanSeat) {
+      return {
+        id: this.envHumanSeat.id,
+        display_name: this.envHumanSeat.displayName ?? null,
+        source: "env",
+      };
+    }
+    const rawId = this.getSetting("human_seat_id")?.trim();
+    if (!rawId || !BOT_ID_RE.test(rawId) || RESERVED_BOT_IDS.has(rawId)) return null;
+    const rawDisplay = this.getSetting("human_display_name")?.trim() || null;
+    return { id: rawId, display_name: rawDisplay, source: "db" };
+  }
+
+  isHumanSeat(id: string): boolean {
+    const seat = this.getHumanSeat();
+    return seat !== null && seat.id === id;
+  }
+
+  setHumanSeat(input: { id: string | null; displayName?: string | null | undefined }): HumanSeatInfo | null {
+    if (this.envHumanSeat) {
+      throw new RelayError(
+        "managed_by_env",
+        `human seat "${this.envHumanSeat.id}" is configured via HUMAN_SEAT_ID env var`,
+        this.envHumanSeat.id,
+      );
+    }
+    const trimmedId = input.id?.trim() ?? "";
+    if (!trimmedId) {
+      return transaction(this.db, () => {
+        this.deleteSetting("human_seat_id");
+        this.deleteSetting("human_display_name");
+        this.audit(null, "admin.set_human_seat", [], "ok", "disabled");
+        return null;
+      });
+    }
+    validateValidBotId(trimmedId);
+    const displayName = normalizeDisplayName(input.displayName);
+
+    return transaction(this.db, () => {
+      if (this.envBotIds.has(trimmedId) || this.db.prepare("SELECT 1 FROM bots WHERE id = ?").get(trimmedId)) {
+        throw new RelayError(
+          "bot_already_exists",
+          `id "${trimmedId}" already belongs to a bot and cannot be used for the human seat`,
+          trimmedId,
+        );
+      }
+      this.setSetting("human_seat_id", trimmedId);
+      if (displayName) {
+        this.setSetting("human_display_name", displayName);
+      } else {
+        this.deleteSetting("human_display_name");
+      }
+      this.audit(trimmedId, "admin.set_human_seat", [], "ok", trimmedId);
+      return { id: trimmedId, display_name: displayName, source: "db" };
+    });
+  }
+
   isBotActive(botId: string): boolean {
     if (this.envBotIds.has(botId)) return true;
     const row = this.db
@@ -447,8 +519,20 @@ export class RelayStore {
     return row !== undefined;
   }
 
+  isParticipantActive(id: string): boolean {
+    return this.isBotActive(id) || this.isHumanSeat(id);
+  }
+
+  private allActiveParticipantIds(): Set<string> {
+    const active = this.allActiveBotIds();
+    const seat = this.getHumanSeat();
+    if (seat) active.add(seat.id);
+    return active;
+  }
+
   listActiveAuthEntries(): BotEntry[] {
-    const entries: BotEntry[] = [...this.envBotEntries];
+    const seatId = this.getHumanSeat()?.id;
+    const entries: BotEntry[] = this.envBotEntries.filter((e) => e.id !== seatId);
     const rows = this.db
       .prepare(
         `SELECT t.bot_id, t.token_hash
@@ -458,6 +542,7 @@ export class RelayStore {
       )
       .all(this.timestamp()) as unknown as { bot_id: string; token_hash: string }[];
     for (const row of rows) {
+      if (row.bot_id === seatId) continue;
       entries.push({ id: row.bot_id, tokenHash: Buffer.from(row.token_hash, "hex") });
     }
     return entries;
@@ -480,20 +565,56 @@ export class RelayStore {
   }
 
   listPeers(me: string): { self: string; peers: string[] } {
-    return { self: me, peers: [...this.allActiveBotIds()].filter((id) => id !== me).sort() };
+    return { self: me, peers: [...this.allActiveParticipantIds()].filter((id) => id !== me).sort() };
   }
 
   postMessage(
     me: string,
     input: { to?: string | string[] | undefined; body: string; subject?: string | undefined; thread_id?: string | undefined },
   ): { seq: number; message_id: string; thread_id: string; recipients: string[]; created_at: string } {
+    const posted = transaction(this.db, () => this.postMessageInTx(me, input, false));
+    return {
+      seq: posted.seq,
+      message_id: posted.message_id,
+      thread_id: posted.thread_id,
+      recipients: posted.recipients,
+      created_at: posted.created_at,
+    };
+  }
+
+  postMessageAsHuman(
+    humanId: string,
+    input: { to?: string | string[] | undefined; body: string; subject?: string | undefined; thread_id?: string | undefined },
+  ): {
+    seq: number;
+    message_id: string;
+    thread_id: string;
+    recipients: string[];
+    created_at: string;
+    joined_thread: boolean;
+  } {
+    return transaction(this.db, () => this.postMessageInTx(humanId, input, true));
+  }
+
+  private postMessageInTx(
+    me: string,
+    input: { to?: string | string[] | undefined; body: string; subject?: string | undefined; thread_id?: string | undefined },
+    allowJoinThread: boolean,
+  ): {
+    seq: number;
+    message_id: string;
+    thread_id: string;
+    recipients: string[];
+    created_at: string;
+    joined_thread: boolean;
+  } {
     const requested = normalizeRecipients(input.to, me);
     if (!input.thread_id) {
       if (requested === undefined) {
         throw new RelayError("invalid_recipient", "to is required when starting a new thread");
       }
       for (const r of requested) {
-        if (!this.isBotActive(r)) {
+        if (!this.isParticipantActive(r)) {
           throw new RelayError("unknown_recipient", `unknown recipient "${r}"; call list_peers`);
         }
       }
@@ -511,80 +632,105 @@ export class RelayStore {
       throw new RelayError("subject_too_long", `subject exceeds ${this.limits.maxSubjectChars} characters`);
     }
 
-    return transaction(this.db, () => {
-      const createdAt = this.timestamp();
-      let threadId: string;
-      let recipients: string[];
-      if (input.thread_id) {
-        const thread = this.getThreadFor(me, input.thread_id);
-        const otherParticipants = this.getThreadParticipants(thread.id).filter((p) => p !== me);
-        const activeOthers = otherParticipants.filter((p) => this.isBotActive(p));
-        if (requested === undefined) {
-          if (activeOthers.length === 0) {
-            throw new RelayError("unknown_recipient", `no active recipients remain in thread ${thread.id}`);
-          }
-          recipients = activeOthers;
-        } else {
-          for (const r of requested) {
-            if (!this.isBotActive(r)) {
-              throw new RelayError("unknown_recipient", `unknown recipient "${r}"; call list_peers`);
-            }
-          }
-          const matchesParticipants =
-            requested.every((r) => otherParticipants.includes(r)) &&
-            requested.length === activeOthers.length &&
-            activeOthers.every((p) => requested.includes(p));
-          if (!matchesParticipants) {
-            if (otherParticipants.length === 1 && activeOthers.length === 1) {
-              throw new RelayError(
-                "thread_mismatch",
-                `thread ${thread.id} is with "${otherParticipants[0]}", not "${requested.join(", ")}"`,
-              );
-            }
+    const createdAt = this.timestamp();
+    let threadId: string;
+    let recipients: string[];
+    let joinedThread = false;
+    if (input.thread_id) {
+      let thread: ThreadRow;
+      let existingParticipants: string[];
+      if (allowJoinThread) {
+        const found = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(input.thread_id) as ThreadRow | undefined;
+        if (!found) {
+          throw new RelayError("thread_not_found", `thread ${input.thread_id} not found`);
+        }
+        thread = found;
+        existingParticipants = this.getThreadParticipants(thread.id);
+        if (!existingParticipants.includes(me)) {
+          if (existingParticipants.length >= MAX_THREAD_PARTICIPANTS) {
             throw new RelayError(
-              "thread_mismatch",
-              `thread ${thread.id} is a group thread with [${activeOthers.join(", ")}]; omit "to" to reply to all participants or include all of them`,
+              "too_many_recipients",
+              `thread ${thread.id} already has the maximum of ${MAX_THREAD_PARTICIPANTS} participants`,
             );
           }
-          recipients = requested;
+          this.db
+            .prepare("INSERT INTO thread_participants (thread_id, participant_id, joined_at) VALUES (?, ?, ?)")
+            .run(thread.id, me, createdAt);
+          joinedThread = true;
         }
-        threadId = thread.id;
-        this.db.prepare("UPDATE threads SET last_message_at = ? WHERE id = ?").run(createdAt, threadId);
       } else {
-        recipients = requested!;
-        threadId = `thr_${randomUUID()}`;
-        this.db
-          .prepare(
-            `INSERT INTO threads (id, subject, created_by, created_at, last_message_at)
-             VALUES (?, ?, ?, ?, ?)`,
-          )
-          .run(threadId, subject, me, createdAt, createdAt);
-        const insertParticipant = this.db.prepare(
-          "INSERT INTO thread_participants (thread_id, participant_id, joined_at) VALUES (?, ?, ?)",
-        );
-        for (const participantId of [me, ...recipients].sort()) {
-          insertParticipant.run(threadId, participantId, createdAt);
+        thread = this.getThreadFor(me, input.thread_id);
+        existingParticipants = this.getThreadParticipants(thread.id);
+      }
+
+      const otherParticipants = existingParticipants.filter((p) => p !== me);
+      const activeOthers = otherParticipants.filter((p) => this.isParticipantActive(p));
+      if (requested === undefined) {
+        if (activeOthers.length === 0) {
+          throw new RelayError("unknown_recipient", `no active recipients remain in thread ${thread.id}`);
         }
+        recipients = activeOthers;
+      } else {
+        for (const r of requested) {
+          if (!this.isParticipantActive(r)) {
+            throw new RelayError("unknown_recipient", `unknown recipient "${r}"; call list_peers`);
+          }
+        }
+        const matchesParticipants =
+          requested.every((r) => otherParticipants.includes(r)) &&
+          requested.length === activeOthers.length &&
+          activeOthers.every((p) => requested.includes(p));
+        if (!matchesParticipants) {
+          if (otherParticipants.length === 1 && activeOthers.length === 1) {
+            throw new RelayError(
+              "thread_mismatch",
+              `thread ${thread.id} is with "${otherParticipants[0]}", not "${requested.join(", ")}"`,
+            );
+          }
+          throw new RelayError(
+            "thread_mismatch",
+            `thread ${thread.id} is a group thread with [${activeOthers.join(", ")}]; omit "to" to reply to all participants or include all of them`,
+          );
+        }
+        recipients = requested;
       }
-      const messageId = `msg_${randomUUID()}`;
-      const inserted = this.db
+      threadId = thread.id;
+      this.db.prepare("UPDATE threads SET last_message_at = ? WHERE id = ?").run(createdAt, threadId);
+    } else {
+      recipients = requested!;
+      threadId = `thr_${randomUUID()}`;
+      this.db
         .prepare(
-          `INSERT INTO messages (id, thread_id, sender, subject, body, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO threads (id, subject, created_by, created_at, last_message_at)
+           VALUES (?, ?, ?, ?, ?)`,
         )
-        .run(messageId, threadId, me, subject, input.body, createdAt);
-      const insertReceipt = this.db.prepare("INSERT INTO receipts (message_id, bot_id) VALUES (?, ?)");
-      for (const recipient of recipients) {
-        insertReceipt.run(messageId, recipient);
+        .run(threadId, subject, me, createdAt, createdAt);
+      const insertParticipant = this.db.prepare(
+        "INSERT INTO thread_participants (thread_id, participant_id, joined_at) VALUES (?, ?, ?)",
+      );
+      for (const participantId of [me, ...recipients].sort()) {
+        insertParticipant.run(threadId, participantId, createdAt);
       }
-      return {
-        seq: Number(inserted.lastInsertRowid),
-        message_id: messageId,
-        thread_id: threadId,
-        recipients,
-        created_at: createdAt,
-      };
-    });
+    }
+    const messageId = `msg_${randomUUID()}`;
+    const inserted = this.db
+      .prepare(
+        `INSERT INTO messages (id, thread_id, sender, subject, body, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(messageId, threadId, me, subject, input.body, createdAt);
+    const insertReceipt = this.db.prepare("INSERT INTO receipts (message_id, bot_id) VALUES (?, ?)");
+    for (const recipient of recipients) {
+      insertReceipt.run(messageId, recipient);
+    }
+    return {
+      seq: Number(inserted.lastInsertRowid),
+      message_id: messageId,
+      thread_id: threadId,
+      recipients,
+      created_at: createdAt,
+      joined_thread: joinedThread,
+    };
   }
 
   /**
@@ -760,6 +906,157 @@ export class RelayStore {
     };
   }
 
+  listHumanThreads(
+    humanId: string,
+    input: { scope?: "mine" | "all" | undefined; limit?: number | undefined; since?: string | undefined },
+  ): { threads: HumanThreadView[] } {
+    if (input.scope !== "all") {
+      const { threads } = this.listThreads(humanId, input);
+      return {
+        threads: threads.map((t) => ({ ...t, is_participant: true })),
+      };
+    }
+
+    const since = normalizeSince(input.since);
+    const limit = clampLimit(input.limit, 50);
+    const sinceClause = since ? "AND t.last_message_at > ?" : "";
+
+    const rows = this.db
+      .prepare(
+        `SELECT t.*,
+           EXISTS (SELECT 1 FROM thread_participants tp WHERE tp.thread_id = t.id AND tp.participant_id = ?) AS is_participant,
+           (SELECT COUNT(*) FROM messages m
+             WHERE m.thread_id = t.id
+               AND (
+                 (EXISTS (SELECT 1 FROM thread_participants tp WHERE tp.thread_id = t.id AND tp.participant_id = ?)
+                  AND (m.sender = ? OR EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.bot_id = ?)))
+                 OR
+                 (NOT EXISTS (SELECT 1 FROM thread_participants tp WHERE tp.thread_id = t.id AND tp.participant_id = ?)
+                  AND m.sender != ?)
+               )) AS message_count,
+           (SELECT COUNT(*) FROM messages m JOIN receipts r ON r.message_id = m.id
+             WHERE m.thread_id = t.id AND r.bot_id = ? AND r.read_at IS NULL AND r.bounced_at IS NULL) AS unread_count
+         FROM threads t
+         WHERE 1 = 1 ${sinceClause}
+         ORDER BY (SELECT MAX(m.seq) FROM messages m WHERE m.thread_id = t.id) DESC,
+                  t.last_message_at DESC
+         LIMIT ?`,
+      )
+      .all(humanId, humanId, humanId, humanId, humanId, SYSTEM_SENDER_ID, humanId, ...(since ? [since] : []), limit) as unknown as (ThreadRow & {
+      is_participant: number;
+      message_count: number;
+      unread_count: number;
+    })[];
+
+    const participantsMap = this.fetchParticipantsByThreadIds(rows.map((t) => t.id));
+    return {
+      threads: rows.map((t) => {
+        const participants = participantsMap.get(t.id) ?? [];
+        const others = participants.filter((p) => p !== humanId);
+        return {
+          thread_id: t.id,
+          subject: t.subject,
+          peer: others.length === 1 ? others[0]! : null,
+          participants,
+          created_by: t.created_by,
+          created_at: t.created_at,
+          last_message_at: t.last_message_at,
+          message_count: Number(t.message_count),
+          unread_count: Number(t.unread_count),
+          is_participant: Boolean(t.is_participant),
+        };
+      }),
+    };
+  }
+
+  readThreadForHuman(
+    humanId: string,
+    threadId: string,
+    input: { limit?: number | undefined; mark_read?: boolean | undefined },
+  ): { thread: HumanThreadView; messages: MessageView[]; has_more: boolean; marked_read: number } {
+    const limit = clampLimit(input.limit, 100);
+    return transaction(this.db, () => {
+      const threadRow = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(threadId) as ThreadRow | undefined;
+      if (!threadRow) {
+        throw new RelayError("thread_not_found", `thread ${threadId} not found`);
+      }
+      const participants = this.getThreadParticipants(threadId);
+      const isParticipant = participants.includes(humanId);
+
+      const whereSql = isParticipant
+        ? "m.thread_id = ? AND (m.sender = ? OR EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.bot_id = ?))"
+        : "m.thread_id = ? AND m.sender != ?";
+      const msgParams = isParticipant ? [threadId, humanId, humanId, limit + 1] : [threadId, SYSTEM_SENDER_ID, limit + 1];
+      const rows = this.db
+        .prepare(
+          `SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.created_at
+           FROM messages m
+           WHERE ${whereSql}
+           ORDER BY m.seq DESC
+           LIMIT ?`,
+        )
+        .all(...msgParams) as unknown as MessageRow[];
+
+      const hasMore = rows.length > limit;
+      const page = rows.slice(0, limit);
+      page.reverse();
+      const receiptsMap = this.fetchReceiptsByMessageIds(page.map((r) => r.id));
+
+      let markedRead = 0;
+      if (input.mark_read) {
+        const readAt = this.timestamp();
+        const mark = this.db.prepare(
+          "UPDATE receipts SET read_at = ? WHERE message_id = ? AND bot_id = ? AND read_at IS NULL AND bounced_at IS NULL",
+        );
+        for (const row of page) {
+          const rcpts = receiptsMap.get(row.id) ?? [];
+          const myReceipt = rcpts.find((r) => r.bot_id === humanId);
+          if (myReceipt && myReceipt.read_at === null && myReceipt.bounced_at === null) {
+            mark.run(readAt, row.id, humanId);
+            myReceipt.read_at = readAt;
+            markedRead++;
+          }
+        }
+      }
+
+      const countRow = this.db
+        .prepare(`SELECT COUNT(*) AS c FROM messages m WHERE ${whereSql}`)
+        .get(...(isParticipant ? [threadId, humanId, humanId] : [threadId, SYSTEM_SENDER_ID])) as { c: number };
+      const unreadCount = isParticipant ? this.unreadCountForThread(humanId, threadId) : 0;
+      const others = participants.filter((p) => p !== humanId);
+      const thread: HumanThreadView = {
+        thread_id: threadRow.id,
+        subject: threadRow.subject,
+        peer: others.length === 1 ? others[0]! : null,
+        participants,
+        created_by: threadRow.created_by,
+        created_at: threadRow.created_at,
+        last_message_at: threadRow.last_message_at,
+        message_count: Number(countRow.c),
+        unread_count: unreadCount,
+        is_participant: isParticipant,
+      };
+
+      return {
+        thread,
+        messages: page.map((row) => this.toView(humanId, row, receiptsMap.get(row.id) ?? [])),
+        has_more: hasMore,
+        marked_read: markedRead,
+      };
+    });
+  }
+
+  private unreadCountForThread(me: string, threadId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count
+         FROM messages m JOIN receipts r ON r.message_id = m.id
+         WHERE m.thread_id = ? AND r.bot_id = ? AND r.read_at IS NULL AND r.bounced_at IS NULL`,
+      )
+      .get(threadId, me) as { count: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
   /** Marks messages addressed to `me` as read and acknowledged. Idempotent. */
   ack(me: string, messageIds: string[]): { acked: string[]; not_found: string[] } {
     const ids = [...new Set(messageIds)];
@@ -857,6 +1154,9 @@ export class RelayStore {
   }): RegistrationResult {
     const id = input.id.trim();
     validateValidBotId(id);
+    if (this.isHumanSeat(id)) {
+      throw new RelayError("reserved_human_seat", `id "${id}" is reserved for the human seat`, id);
+    }
     const displayName = normalizeDisplayName(input.displayName);
     const webhook = this.prepareWebhookFields(input.webhookUrl, input.webhookSecret);
 
@@ -1058,7 +1358,7 @@ export class RelayStore {
       const bounces: MessageMeta[] = [];
       for (const m of unreadRows) {
         markBounced.run(now, m.id, botId);
-        if (m.sender !== SYSTEM_SENDER_ID && this.isBotActive(m.sender)) {
+        if (m.sender !== SYSTEM_SENDER_ID && this.isParticipantActive(m.sender)) {
           const subject = (
             m.subject ? `Undeliverable: ${m.subject}` : `Undeliverable: message to ${botId}`
           ).slice(0, this.limits.maxSubjectChars);
@@ -1110,7 +1410,12 @@ export class RelayStore {
     expiresInSeconds?: number | null | undefined;
   }): { invite: InviteSummary; code: string } {
     const botId = input.botId?.trim() || null;
-    if (botId !== null) validateValidBotId(botId);
+    if (botId !== null) {
+      validateValidBotId(botId);
+      if (this.isHumanSeat(botId)) {
+        throw new RelayError("reserved_human_seat", `id "${botId}" is reserved for the human seat`, botId);
+      }
+    }
     const label = normalizeDisplayName(input.label);
     const maxUses = input.maxUses === undefined ? 1 : Math.floor(input.maxUses);
     if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 100) {
@@ -1174,7 +1479,12 @@ export class RelayStore {
       throw new RelayError("invalid_max_uses", "max_uses must be an integer between 1 and 100");
     }
     const botId = opts.botId?.trim() || null;
-    if (botId !== null) validateValidBotId(botId);
+    if (botId !== null) {
+      validateValidBotId(botId);
+      if (this.isHumanSeat(botId)) {
+        throw new RelayError("reserved_human_seat", `id "${botId}" is reserved for the human seat`, botId);
+      }
+    }
     let expiresAt: string | null = null;
     if (opts.expiresInSeconds !== null) {
       const ttl = opts.expiresInSeconds === undefined ? 86400 : Math.floor(opts.expiresInSeconds);
@@ -1285,6 +1595,9 @@ export class RelayStore {
         botId = requestedId;
       }
 
+      if (this.isHumanSeat(botId)) {
+        throw new RelayError("reserved_human_seat", `id "${botId}" is reserved for the human seat`, botId);
+      }
       if (this.envBotIds.has(botId) || this.db.prepare("SELECT 1 FROM bots WHERE id = ?").get(botId)) {
         throw new RelayError("bot_already_exists", `bot "${botId}" already exists`);
       }

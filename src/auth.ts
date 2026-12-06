@@ -121,7 +121,7 @@ export function verifyAdminSession(
   return timingSafeEqual(provided, expected);
 }
 
-export type AdminAuthMethod = "gateway" | "token" | "cookie";
+export type AdminAuthMethod = "gateway" | "token" | "cookie" | "cf-access";
 
 export interface AdminAuthOptions {
   gatewayKey?: string | undefined;

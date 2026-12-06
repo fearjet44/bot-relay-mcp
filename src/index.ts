@@ -28,6 +28,7 @@ function main(): void {
     webhookPolicy: config.webhookPolicy,
     envNotify: config.notify,
     tokenOverlapSeconds: config.tokenOverlapSeconds,
+    humanSeat: config.humanSeat,
   });
 
   if (config.bootstrapInvite) {
@@ -38,9 +39,9 @@ function main(): void {
     });
   }
 
-  // Zero-config first-run admin password when no admin/gateway/viewer auth is configured via env.
+  // Zero-config first-run admin password when no admin/gateway/viewer/CF-Access auth is configured via env.
   let fallbackAdminTokenHash: Buffer | undefined;
-  if (!config.adminTokenHash && !config.adminGatewayKey && !config.viewerTokenHash) {
+  if (!config.adminTokenHash && !config.adminGatewayKey && !config.viewerTokenHash && !config.cfAccess) {
     const existing = store.getSetting("admin_password_sha256");
     if (existing && /^[0-9a-f]{64}$/i.test(existing)) {
       fallbackAdminTokenHash = Buffer.from(existing, "hex");
@@ -98,9 +99,11 @@ function main(): void {
   if (config.adminPort !== undefined) {
     const adminApp = createAdminApp(sharedDeps);
     const adminServer = adminApp.listen(config.adminPort, config.adminHost, () => {
+      const seat = store.getHumanSeat();
       console.log(
         `bot-relay admin listening on ${config.adminHost}:${config.adminPort} ` +
-          `(gateway=${config.adminGatewayKey ? "on" : "off"}, password=${config.adminTokenHash || fallbackAdminTokenHash ? "on" : "off"})`,
+          `(gateway=${config.adminGatewayKey ? "on" : "off"}, password=${config.adminTokenHash || fallbackAdminTokenHash ? "on" : "off"}, ` +
+          `cf_access=${config.cfAccess ? "on" : "off"}, human=${seat ? seat.id : "off"})`,
       );
     });
     servers.push(adminServer);
