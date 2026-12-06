@@ -56,6 +56,7 @@ export function makeHarness(envOverrides: Record<string, string> = {}, opts?: { 
     webhookPolicy: config.webhookPolicy,
     envNotify: config.notify,
     tokenOverlapSeconds: config.tokenOverlapSeconds,
+    humanSeat: config.humanSeat,
   });
   return {
     dir,

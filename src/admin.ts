@@ -8,6 +8,7 @@ import {
   tokenMatchesHash,
   type AdminAuthMethod,
 } from "./auth.ts";
+import { CfAccessVerifier, type CfAccessIdentity } from "./cf-access.ts";
 import type { Config } from "./config.ts";
 import type { EventHub } from "./events.ts";
 import { SERVER_VERSION } from "./mcp.ts";
@@ -27,6 +28,12 @@ export interface AdminRouterDeps {
   allowGatewayAuth: boolean;
   /** Optional DB-stored hash from zero-config first boot. */
   fallbackAdminTokenHash?: Buffer | undefined;
+}
+
+interface HumanChatAuth {
+  via: string;
+  identity: string;
+  sub: string | null;
 }
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -60,6 +67,8 @@ export function relayErrorStatus(code: string): number {
     case "bot_already_exists":
     case "managed_by_env":
     case "bot_revoked":
+    case "reserved_human_seat":
+    case "human_seat_not_configured":
       return 409;
     default:
       return 400;
@@ -94,18 +103,36 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
   const { config, store } = deps;
   const router = Router();
   const loginLimiter = new RateLimiter(10);
+  const cfVerifier = config.cfAccess ? new CfAccessVerifier(config.cfAccess) : undefined;
 
   const effectiveAdminHash = (): Buffer | undefined => config.adminTokenHash ?? deps.fallbackAdminTokenHash;
-  const isAdminEnabled = (): boolean => Boolean(effectiveAdminHash() || (deps.allowGatewayAuth && config.adminGatewayKey));
+  const isAdminEnabled = (): boolean =>
+    Boolean(effectiveAdminHash() || (deps.allowGatewayAuth && config.adminGatewayKey) || cfVerifier);
 
-  const checkAdmin = (req: Request): AdminAuthMethod | null => {
+  const resolveAdminAuth = async (
+    req: Request,
+  ): Promise<{ method: AdminAuthMethod; cfIdentity?: CfAccessIdentity; viaCookie: boolean } | null> => {
     if (!isAdminEnabled()) return null;
-    return authenticateAdmin(req.headers, {
+    const method = authenticateAdmin(req.headers, {
       gatewayKey: config.adminGatewayKey,
       allowGateway: deps.allowGatewayAuth,
       adminTokenHash: effectiveAdminHash(),
       sessionSecret: deps.sessionSecret,
     });
+    if (method) {
+      return { method, viaCookie: method === "cookie" };
+    }
+    if (cfVerifier) {
+      const verified = await cfVerifier.verifyHeaders(req.headers);
+      if (verified.ok) {
+        return {
+          method: "cf-access",
+          cfIdentity: verified.identity,
+          viaCookie: verified.source === "cookie",
+        };
+      }
+    }
+    return null;
   };
 
   // Static assets (CSS & JS)
@@ -119,16 +146,20 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
   });
 
   // Login / Logout for standalone browser sessions
-  router.get("/login", (req, res) => {
+  router.get("/login", async (req, res) => {
     if (!isAdminEnabled()) {
       res.status(404).type("text/plain").send("Not found");
       return;
     }
-    if (checkAdmin(req)) {
+    if (await resolveAdminAuth(req)) {
       res.redirect(302, "/");
       return;
     }
     setSecurityHeaders(res, true);
+    if (!effectiveAdminHash()) {
+      res.status(401).type("text/plain").send("Admin authentication required via Cloudflare Access or gateway.");
+      return;
+    }
     res.type("text/html").send(renderLoginPage());
   });
 
@@ -167,14 +198,19 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
   });
 
   // Main Admin Dashboard HTML
-  router.get("/", (req, res) => {
+  router.get("/", async (req, res) => {
     if (!isAdminEnabled()) {
       res.status(404).type("text/plain").send("Not found");
       return;
     }
-    const method = checkAdmin(req);
-    if (!method) {
-      res.redirect(302, "/login");
+    const auth = await resolveAdminAuth(req);
+    if (!auth) {
+      if (effectiveAdminHash()) {
+        res.redirect(302, "/login");
+      } else {
+        setSecurityHeaders(res, false);
+        res.status(401).type("text/plain").send("Authentication required");
+      }
       return;
     }
     setSecurityHeaders(res, true);
@@ -182,7 +218,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
   });
 
   // Legacy /log viewer (accepts VIEWER_TOKEN_SHA256 OR valid Admin auth)
-  router.get("/log", (req, res) => {
+  router.get("/log", async (req, res) => {
     const hasViewer = Boolean(config.viewerTokenHash);
     if (!hasViewer && !isAdminEnabled()) {
       res.status(404).type("text/plain").send("Not found");
@@ -190,7 +226,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
     }
     res.set("Cache-Control", "no-store");
     const viewerOk = hasViewer && tokenMatchesHash(extractViewerToken(req.headers), config.viewerTokenHash);
-    const adminOk = checkAdmin(req) !== null;
+    const adminOk = (await resolveAdminAuth(req)) !== null;
     if (!viewerOk && !adminOk) {
       store.audit(null, "GET /log", [], "unauthorized");
       res.set("WWW-Authenticate", 'Basic realm="bot-relay log", charset="UTF-8"');
@@ -212,27 +248,27 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
   });
 
   // Admin JSON API middleware
-  const requireAdminApi = (req: Request, res: Response, next: NextFunction): void => {
+  const requireAdminApi = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     res.set("Cache-Control", "no-store");
     if (!isAdminEnabled()) {
       res.status(404).json({ error: "not_found", message: "Admin API disabled" });
       return;
     }
-    const method = checkAdmin(req);
-    if (!method) {
+    const auth = await resolveAdminAuth(req);
+    if (!auth) {
       store.audit(null, `${req.method} ${req.path}`, [], "unauthorized");
       res.set("WWW-Authenticate", 'Bearer realm="bot-relay-admin"');
       res.status(401).json({ error: "unauthorized", message: "Admin authentication required" });
       return;
     }
     // Require explicit custom header on browser cookie mutations to block CSRF
-    if (method === "cookie" && req.method !== "GET" && req.method !== "HEAD") {
+    if (auth.viaCookie && req.method !== "GET" && req.method !== "HEAD") {
       if (req.headers["x-requested-with"] !== "bot-relay-ui") {
         res.status(403).json({ error: "csrf_required", message: "Missing X-Requested-With header" });
         return;
       }
     }
-    res.locals.adminAuthMethod = method;
+    res.locals.adminAuthMethod = auth.method;
     next();
   };
 
@@ -261,6 +297,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
       const defaultBase = resolvePublicBaseUrl(config, req);
       const base = override ?? defaultBase;
       const source = override ? "db" : config.publicUrl ? "env" : "request";
+      const seat = store.getHumanSeat();
       res.json({
         server: {
           version: SERVER_VERSION,
@@ -274,13 +311,38 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
           recover_url: `${base}/recover`,
           split_port: config.adminPort !== undefined,
           auth_method: res.locals.adminAuthMethod,
+          cf_access_enabled: Boolean(config.cfAccess),
         },
+        human_seat: seat,
+        human_unread_count: seat ? store.unreadCount(seat.id) : 0,
         bots: store.listBots(),
         sse_connections: deps.events?.connectedCounts() ?? {},
         invites: store.listInviteCodes(),
         messages: store.recentMessages(100),
         audit: store.recentAudit(100),
       });
+    }),
+  );
+
+  router.put(
+    "/api/admin/settings/human-seat",
+    requireAdminApi,
+    jsonBody,
+    handleAdmin((req, res) => {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.id !== undefined && body.id !== null && typeof body.id !== "string") {
+        res.status(400).json({ error: "invalid_bot_id", message: "id must be a string or null" });
+        return;
+      }
+      if (body.display_name !== undefined && body.display_name !== null && typeof body.display_name !== "string") {
+        res.status(400).json({ error: "invalid_display_name", message: "display_name must be a string or null" });
+        return;
+      }
+      const seat = store.setHumanSeat({
+        id: body.id ?? null,
+        displayName: body.display_name,
+      });
+      res.json({ ok: true, human_seat: seat });
     }),
   );
 
@@ -573,6 +635,258 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
       const bot = typeof req.query.bot === "string" && req.query.bot.trim() ? req.query.bot.trim() : undefined;
       res.json({ audit: store.recentAudit(Number.isFinite(limit) ? limit : 100, bot) });
     }),
+  );
+
+  // --- Human Seat Web Chat API (/api/chat/*) ---
+
+  const requireHumanChat = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    res.set("Cache-Control", "no-store");
+    if (!isAdminEnabled()) {
+      res.status(404).json({ error: "not_found", message: "Chat API disabled" });
+      return;
+    }
+    const seatId = store.getHumanSeat()?.id ?? null;
+    if (cfVerifier) {
+      const verified = await cfVerifier.verifyHeaders(req.headers);
+      if (!verified.ok) {
+        const status = verified.reason === "email_not_allowed" ? "forbidden" : "unauthorized";
+        const httpStatus = verified.reason === "email_not_allowed" ? 403 : 401;
+        store.audit(seatId, `${req.method} ${req.path}`, [], status, verified.reason);
+        res.status(httpStatus).json({
+          error: verified.reason,
+          message:
+            verified.reason === "email_not_allowed"
+              ? "Cloudflare Access email is not authorized for the human seat"
+              : "Valid Cloudflare Access JWT is required",
+        });
+        return;
+      }
+      if (verified.source === "cookie" && req.method !== "GET" && req.method !== "HEAD") {
+        if (req.headers["x-requested-with"] !== "bot-relay-ui") {
+          res.status(403).json({ error: "csrf_required", message: "Missing X-Requested-With header" });
+          return;
+        }
+      }
+      res.locals.humanAuth = {
+        via: "cloudflare-access",
+        identity: verified.identity.email,
+        sub: verified.identity.sub,
+      } satisfies HumanChatAuth;
+      next();
+      return;
+    }
+
+    const method = authenticateAdmin(req.headers, {
+      gatewayKey: config.adminGatewayKey,
+      allowGateway: deps.allowGatewayAuth,
+      adminTokenHash: effectiveAdminHash(),
+      sessionSecret: deps.sessionSecret,
+    });
+    if (!method) {
+      store.audit(seatId, `${req.method} ${req.path}`, [], "unauthorized", "admin_auth_required");
+      res.set("WWW-Authenticate", 'Bearer realm="bot-relay-admin"');
+      res.status(401).json({ error: "unauthorized", message: "Admin authentication required" });
+      return;
+    }
+    if (method === "cookie" && req.method !== "GET" && req.method !== "HEAD") {
+      if (req.headers["x-requested-with"] !== "bot-relay-ui") {
+        res.status(403).json({ error: "csrf_required", message: "Missing X-Requested-With header" });
+        return;
+      }
+    }
+    res.locals.humanAuth = {
+      via: method,
+      identity: seatId ?? "admin",
+      sub: null,
+    } satisfies HumanChatAuth;
+    next();
+  };
+
+  const chatJsonBody = express.json({ limit: Math.max(256 * 1024, config.maxBodyBytes * 8) });
+
+  const chatAuditDetail = (res: Response, extra?: string): string => {
+    const auth = res.locals.humanAuth as HumanChatAuth;
+    const base = auth.via === "cloudflare-access" ? `via=cloudflare-access,email=${auth.identity}` : `via=${auth.via}`;
+    return extra ? `${extra},${base}` : base;
+  };
+
+  const requireConfiguredSeat = (res: Response) => {
+    const seat = store.getHumanSeat();
+    if (!seat) {
+      res.status(409).json({
+        error: "human_seat_not_configured",
+        message: "Human seat is not configured. Set HUMAN_SEAT_ID or configure it in Admin settings.",
+      });
+      return null;
+    }
+    return seat;
+  };
+
+  router.get(
+    "/api/chat/me",
+    requireHumanChat,
+    handleAdmin((_req, res) => {
+      const seat = store.getHumanSeat();
+      const auth = res.locals.humanAuth as HumanChatAuth;
+      res.json({
+        enabled: Boolean(seat),
+        seat,
+        auth,
+        cf_access_enabled: Boolean(config.cfAccess),
+        unread_count: seat ? store.unreadCount(seat.id) : 0,
+        peers: seat ? store.listPeers(seat.id).peers : [],
+      });
+    }),
+  );
+
+  router.get(
+    "/api/chat/threads",
+    requireHumanChat,
+    handleAdmin((req, res) => {
+      const seat = requireConfiguredSeat(res);
+      if (!seat) return;
+      const scope = req.query.scope === "all" ? "all" : "mine";
+      const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+      const limit = rawLimit !== undefined && Number.isFinite(rawLimit) ? rawLimit : undefined;
+      const since = typeof req.query.since === "string" && req.query.since.trim() ? req.query.since.trim() : undefined;
+      const result = store.listHumanThreads(seat.id, { scope, limit, since });
+      store.audit(seat.id, "human.list_threads", [], "ok", chatAuditDetail(res, `scope=${scope}`));
+      res.json({ seat_id: seat.id, threads: result.threads });
+    }),
+  );
+
+  router.get(
+    "/api/chat/threads/:threadId/messages",
+    requireHumanChat,
+    handleAdmin((req, res) => {
+      const seat = requireConfiguredSeat(res);
+      if (!seat) return;
+      const threadId = String(req.params.threadId ?? "");
+      const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+      const limit = rawLimit !== undefined && Number.isFinite(rawLimit) ? rawLimit : undefined;
+      const markRead = req.query.mark_read !== "false" && req.query.mark_read !== "0";
+      const result = store.readThreadForHuman(seat.id, threadId, { limit, mark_read: markRead });
+      store.audit(
+        seat.id,
+        "human.read_thread",
+        result.messages.map((m) => m.message_id),
+        "ok",
+        chatAuditDetail(res, threadId),
+      );
+      res.json(result);
+    }),
+  );
+
+  router.post(
+    "/api/chat/messages",
+    requireHumanChat,
+    chatJsonBody,
+    handleAdmin((req, res) => {
+      const seat = requireConfiguredSeat(res);
+      if (!seat) return;
+      const raw = (req.body ?? {}) as Record<string, unknown>;
+      let to: string | string[] | undefined;
+      if (raw.to !== undefined) {
+        if (typeof raw.to === "string") {
+          to = raw.to;
+        } else if (Array.isArray(raw.to) && raw.to.every((item) => typeof item === "string")) {
+          to = raw.to as string[];
+        } else {
+          res.status(400).json({ error: "invalid_recipient", message: "to must be a string or array of strings" });
+          return;
+        }
+      }
+      if (typeof raw.body !== "string") {
+        res.status(400).json({ error: "empty_body", message: "body must be a string" });
+        return;
+      }
+      if (raw.subject !== undefined && typeof raw.subject !== "string") {
+        res.status(400).json({ error: "invalid_subject", message: "subject must be a string" });
+        return;
+      }
+      if (raw.thread_id !== undefined && typeof raw.thread_id !== "string") {
+        res.status(400).json({ error: "invalid_thread_id", message: "thread_id must be a string" });
+        return;
+      }
+
+      const subject = raw.subject?.trim() || null;
+      const posted = store.postMessageAsHuman(seat.id, {
+        to,
+        body: raw.body,
+        subject: raw.subject,
+        thread_id: raw.thread_id,
+      });
+
+      if (posted.joined_thread) {
+        store.audit(seat.id, "human.join_thread", [], "ok", chatAuditDetail(res, posted.thread_id));
+      }
+      store.audit(seat.id, "human.post_message", [posted.message_id], "ok", chatAuditDetail(res));
+
+      for (const recipient of posted.recipients) {
+        const eventMeta = {
+          seq: posted.seq,
+          message_id: posted.message_id,
+          thread_id: posted.thread_id,
+          from: seat.id,
+          to: recipient,
+          recipients: posted.recipients,
+          subject,
+          created_at: posted.created_at,
+        };
+        deps.events?.publish(eventMeta);
+        deps.notifier?.messagePosted(eventMeta);
+      }
+
+      res.status(201).json({
+        message_id: posted.message_id,
+        thread_id: posted.thread_id,
+        from: seat.id,
+        recipients: posted.recipients,
+        created_at: posted.created_at,
+        joined_thread: posted.joined_thread,
+      });
+    }),
+  );
+
+  router.post(
+    "/api/chat/ack",
+    requireHumanChat,
+    jsonBody,
+    handleAdmin((req, res) => {
+      const seat = requireConfiguredSeat(res);
+      if (!seat) return;
+      const raw = (req.body ?? {}) as Record<string, unknown>;
+      if (!Array.isArray(raw.message_ids) || !raw.message_ids.every((id) => typeof id === "string")) {
+        res.status(400).json({ error: "invalid_ids", message: "message_ids must be an array of strings" });
+        return;
+      }
+      const acked = store.ack(seat.id, raw.message_ids as string[]);
+      store.audit(seat.id, "human.ack", acked.acked, "ok", chatAuditDetail(res));
+      res.json(acked);
+    }),
+  );
+
+  router.get(
+    "/api/chat/events",
+    requireHumanChat,
+    (req, res) => {
+      const seat = requireConfiguredSeat(res);
+      if (!seat) return;
+      if (!deps.events) {
+        res.status(503).json({ error: "events_unavailable", message: "Event stream is not enabled" });
+        return;
+      }
+      const headerId = req.headers["last-event-id"];
+      const rawLastId =
+        typeof headerId === "string" && headerId.trim()
+          ? headerId.trim()
+          : typeof req.query.since_seq === "string" && req.query.since_seq.trim()
+            ? req.query.since_seq.trim()
+            : undefined;
+      const lastEventId = rawLastId !== undefined && /^\d+$/.test(rawLastId) ? Number(rawLastId) : undefined;
+      store.audit(seat.id, "human.events", [], "ok", chatAuditDetail(res));
+      deps.events.subscribe(seat.id, res, lastEventId);
+    },
   );
 
   return router;
