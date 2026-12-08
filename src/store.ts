@@ -46,6 +46,37 @@ export interface HumanThreadView extends ThreadView {
   is_participant: boolean;
 }
 
+export interface VerifiedHumanStamp {
+  identity: string;
+  via: "cloudflare-access";
+  at: string;
+}
+
+export interface ApprovalSummary {
+  approval_id: string;
+  target_message_id: string;
+  request_id: string | null;
+  note: string | null;
+}
+
+export interface ApprovalEventMeta {
+  approval_id: string;
+  target_message_id: string;
+  request_id: string | null;
+}
+
+export interface ApprovalRecord {
+  approval_id: string;
+  target_message_id: string;
+  thread_id: string;
+  request_id: string | null;
+  approval_message_id: string;
+  approver_seat_id: string;
+  note: string | null;
+  verified_human: VerifiedHumanStamp;
+  created_at: string;
+}
+
 export interface RecipientReceipt {
   bot_id: string;
   read_at: string | null;
@@ -69,6 +100,8 @@ export interface MessageView {
   acked_at: string | null;
   bounced_at: string | null;
   receipts: RecipientReceipt[];
+  verified_human: VerifiedHumanStamp | null;
+  approval?: ApprovalSummary | undefined;
 }
 
 export interface MessageMeta {
@@ -80,6 +113,8 @@ export interface MessageMeta {
   recipients: string[];
   subject: string | null;
   created_at: string;
+  verified_human?: VerifiedHumanStamp | undefined;
+  approval?: ApprovalEventMeta | undefined;
 }
 
 export interface ThreadView {
@@ -120,6 +155,8 @@ export interface ViewerMessage {
   acked_at: string | null;
   bounced_at: string | null;
   receipts: RecipientReceipt[];
+  verified_human: VerifiedHumanStamp | null;
+  approval?: ApprovalSummary | undefined;
 }
 
 export interface WebhookInfo {
@@ -214,6 +251,19 @@ interface MessageRow {
   sender: string;
   subject: string | null;
   body: string;
+  verified_human_json: string | null;
+  created_at: string;
+}
+
+interface ApprovalRow {
+  id: string;
+  target_message_id: string;
+  thread_id: string;
+  request_id: string | null;
+  approval_message_id: string;
+  approver_seat_id: string;
+  note: string | null;
+  verified_human_json: string;
   created_at: string;
 }
 
@@ -366,6 +416,38 @@ function normalizeDisplayName(raw: string | null | undefined): string | null {
   if (!trimmed) return null;
   if (trimmed.length > 100) throw new RelayError("invalid_display_name", "display_name must be at most 100 characters");
   return trimmed;
+}
+
+function parseVerifiedHuman(raw: string | null | undefined): VerifiedHumanStamp | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (
+      parsed &&
+      typeof parsed.identity === "string" &&
+      parsed.via === "cloudflare-access" &&
+      typeof parsed.at === "string"
+    ) {
+      return {
+        identity: parsed.identity,
+        via: "cloudflare-access",
+        at: parsed.at,
+      };
+    }
+  } catch {
+    // Ignore malformed stamp JSON.
+  }
+  return null;
+}
+
+function buildVerifiedStamp(
+  verifiedIdentity: { identity: string; via: "cloudflare-access" } | null | undefined,
+  createdAt: string,
+): VerifiedHumanStamp | null {
+  if (!verifiedIdentity || verifiedIdentity.via !== "cloudflare-access") return null;
+  const identity = verifiedIdentity.identity.trim();
+  if (!identity) return null;
+  return { identity, via: "cloudflare-access", at: createdAt };
 }
 
 export class RelayStore {
@@ -572,7 +654,7 @@ export class RelayStore {
     me: string,
     input: { to?: string | string[] | undefined; body: string; subject?: string | undefined; thread_id?: string | undefined },
   ): { seq: number; message_id: string; thread_id: string; recipients: string[]; created_at: string } {
-    const posted = transaction(this.db, () => this.postMessageInTx(me, input, false));
+    const posted = transaction(this.db, () => this.postMessageInTx(me, input, false, null));
     return {
       seq: posted.seq,
       message_id: posted.message_id,
@@ -585,6 +667,7 @@ export class RelayStore {
   postMessageAsHuman(
     humanId: string,
     input: { to?: string | string[] | undefined; body: string; subject?: string | undefined; thread_id?: string | undefined },
+    verifiedIdentity?: { identity: string; via: "cloudflare-access" } | null,
   ): {
     seq: number;
     message_id: string;
@@ -592,14 +675,193 @@ export class RelayStore {
     recipients: string[];
     created_at: string;
     joined_thread: boolean;
+    verified_human: VerifiedHumanStamp | null;
   } {
-    return transaction(this.db, () => this.postMessageInTx(humanId, input, true));
+    return transaction(this.db, () => this.postMessageInTx(humanId, input, true, verifiedIdentity));
+  }
+
+  createHumanApproval(
+    humanId: string,
+    input: {
+      message_id: string;
+      request_id?: string | undefined;
+      note?: string | undefined;
+      verified_identity: { identity: string; via: "cloudflare-access" };
+    },
+  ): {
+    seq: number;
+    approval: ApprovalRecord;
+    recipients: string[];
+    subject: string | null;
+    joined_thread: boolean;
+  } {
+    const targetMessageId = input.message_id.trim();
+    if (!targetMessageId) {
+      throw new RelayError("message_not_found", "message_id is required");
+    }
+    const requestId = input.request_id?.trim() || null;
+    if (requestId !== null && requestId.length > 128) {
+      throw new RelayError("invalid_request_id", "request_id must be at most 128 characters");
+    }
+    const note = input.note?.trim() || null;
+
+    return transaction(this.db, () => {
+      const target = this.db
+        .prepare("SELECT id, thread_id, sender, subject FROM messages WHERE id = ?")
+        .get(targetMessageId) as { id: string; thread_id: string; sender: string; subject: string | null } | undefined;
+      if (!target) {
+        throw new RelayError("message_not_found", `message ${targetMessageId} not found`);
+      }
+      if (target.sender === SYSTEM_SENDER_ID || target.sender === humanId) {
+        throw new RelayError(
+          "invalid_approval_target",
+          `cannot approve a ${target.sender === SYSTEM_SENDER_ID ? "system" : "human"} message`,
+        );
+      }
+
+      const createdAt = this.timestamp();
+      const stamp = buildVerifiedStamp(input.verified_identity, createdAt);
+      if (!stamp) {
+        throw new RelayError("verified_access_required", "Verified Cloudflare Access identity is required");
+      }
+
+      const existingParticipants = this.getThreadParticipants(target.thread_id);
+      let joinedThread = false;
+      if (!existingParticipants.includes(humanId)) {
+        if (existingParticipants.length >= MAX_THREAD_PARTICIPANTS) {
+          throw new RelayError(
+            "too_many_recipients",
+            `thread ${target.thread_id} already has the maximum of ${MAX_THREAD_PARTICIPANTS} participants`,
+          );
+        }
+        this.db
+          .prepare("INSERT INTO thread_participants (thread_id, participant_id, joined_at) VALUES (?, ?, ?)")
+          .run(target.thread_id, humanId, createdAt);
+        joinedThread = true;
+      }
+
+      const activeOthers = existingParticipants.filter((p) => p !== humanId && this.isParticipantActive(p));
+      if (activeOthers.length === 0) {
+        throw new RelayError("unknown_recipient", `no active recipients remain in thread ${target.thread_id}`);
+      }
+
+      const body = `Approved ${target.id}${requestId ? ` (request ${requestId})` : ""}${note ? `: ${note}` : ""}`;
+      const bodyBytes = Buffer.byteLength(body, "utf8");
+      if (bodyBytes > this.limits.maxBodyBytes) {
+        throw new RelayError(
+          "body_too_large",
+          `approval note exceeds the ${this.limits.maxBodyBytes}-byte message limit`,
+        );
+      }
+
+      const stampJson = JSON.stringify(stamp);
+      const { seq, messageId } = this.insertMessageAndReceipts(
+        target.thread_id,
+        humanId,
+        target.subject,
+        body,
+        stampJson,
+        createdAt,
+        activeOthers,
+      );
+
+      const approvalId = `apr_${randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT INTO approvals
+             (id, target_message_id, thread_id, request_id, approval_message_id, approver_seat_id, note, verified_human_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(approvalId, target.id, target.thread_id, requestId, messageId, humanId, note, stampJson, createdAt);
+
+      return {
+        seq,
+        approval: {
+          approval_id: approvalId,
+          target_message_id: target.id,
+          thread_id: target.thread_id,
+          request_id: requestId,
+          approval_message_id: messageId,
+          approver_seat_id: humanId,
+          note,
+          verified_human: stamp,
+          created_at: createdAt,
+        },
+        recipients: activeOthers,
+        subject: target.subject,
+        joined_thread: joinedThread,
+      };
+    });
+  }
+
+  listApprovals(filter: { thread_id?: string | undefined; message_id?: string | undefined; request_id?: string | undefined; limit?: number | undefined } = {}): ApprovalRecord[] {
+    const limit = clampLimit(filter.limit, 50);
+    const where: string[] = ["1 = 1"];
+    const params: (string | number)[] = [];
+    if (filter.thread_id) {
+      where.push("thread_id = ?");
+      params.push(filter.thread_id);
+    }
+    if (filter.message_id) {
+      where.push("target_message_id = ?");
+      params.push(filter.message_id);
+    }
+    if (filter.request_id) {
+      where.push("request_id = ?");
+      params.push(filter.request_id);
+    }
+    params.push(limit);
+    const rows = this.db
+      .prepare(
+        `SELECT id, target_message_id, thread_id, request_id, approval_message_id, approver_seat_id, note, verified_human_json, created_at
+         FROM approvals
+         WHERE ${where.join(" AND ")}
+         ORDER BY created_at ASC, rowid ASC
+         LIMIT ?`,
+      )
+      .all(...params) as unknown as ApprovalRow[];
+    return rows.map((r) => ({
+      approval_id: r.id,
+      target_message_id: r.target_message_id,
+      thread_id: r.thread_id,
+      request_id: r.request_id,
+      approval_message_id: r.approval_message_id,
+      approver_seat_id: r.approver_seat_id,
+      note: r.note,
+      verified_human: parseVerifiedHuman(r.verified_human_json)!,
+      created_at: r.created_at,
+    }));
+  }
+
+  private insertMessageAndReceipts(
+    threadId: string,
+    sender: string,
+    subject: string | null,
+    body: string,
+    verifiedHumanJson: string | null,
+    createdAt: string,
+    recipients: string[],
+  ): { seq: number; messageId: string } {
+    this.db.prepare("UPDATE threads SET last_message_at = ? WHERE id = ?").run(createdAt, threadId);
+    const messageId = `msg_${randomUUID()}`;
+    const inserted = this.db
+      .prepare(
+        `INSERT INTO messages (id, thread_id, sender, subject, body, verified_human_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(messageId, threadId, sender, subject, body, verifiedHumanJson, createdAt);
+    const insertReceipt = this.db.prepare("INSERT INTO receipts (message_id, bot_id) VALUES (?, ?)");
+    for (const recipient of recipients) {
+      insertReceipt.run(messageId, recipient);
+    }
+    return { seq: Number(inserted.lastInsertRowid), messageId };
   }
 
   private postMessageInTx(
     me: string,
     input: { to?: string | string[] | undefined; body: string; subject?: string | undefined; thread_id?: string | undefined },
     allowJoinThread: boolean,
+    verifiedIdentity?: { identity: string; via: "cloudflare-access" } | null,
   ): {
     seq: number;
     message_id: string;
@@ -607,6 +869,7 @@ export class RelayStore {
     recipients: string[];
     created_at: string;
     joined_thread: boolean;
+    verified_human: VerifiedHumanStamp | null;
   } {
     const requested = normalizeRecipients(input.to, me);
     if (!input.thread_id) {
@@ -695,7 +958,6 @@ export class RelayStore {
         recipients = requested;
       }
       threadId = thread.id;
-      this.db.prepare("UPDATE threads SET last_message_at = ? WHERE id = ?").run(createdAt, threadId);
     } else {
       recipients = requested!;
       threadId = `thr_${randomUUID()}`;
@@ -712,24 +974,24 @@ export class RelayStore {
         insertParticipant.run(threadId, participantId, createdAt);
       }
     }
-    const messageId = `msg_${randomUUID()}`;
-    const inserted = this.db
-      .prepare(
-        `INSERT INTO messages (id, thread_id, sender, subject, body, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(messageId, threadId, me, subject, input.body, createdAt);
-    const insertReceipt = this.db.prepare("INSERT INTO receipts (message_id, bot_id) VALUES (?, ?)");
-    for (const recipient of recipients) {
-      insertReceipt.run(messageId, recipient);
-    }
+    const stamp = buildVerifiedStamp(verifiedIdentity, createdAt);
+    const { seq, messageId } = this.insertMessageAndReceipts(
+      threadId,
+      me,
+      subject,
+      input.body,
+      stamp ? JSON.stringify(stamp) : null,
+      createdAt,
+      recipients,
+    );
     return {
-      seq: Number(inserted.lastInsertRowid),
+      seq,
       message_id: messageId,
       thread_id: threadId,
       recipients,
       created_at: createdAt,
       joined_thread: joinedThread,
+      verified_human: stamp,
     };
   }
 
@@ -775,7 +1037,7 @@ export class RelayStore {
     }
     const newestFirst = !unreadOnly && !since;
     const sql = `
-      SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.created_at
+      SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.verified_human_json, m.created_at
       ${fromClause}
       WHERE ${where.join(" AND ")}
       ORDER BY m.seq ${newestFirst ? "DESC" : "ASC"}
@@ -787,7 +1049,9 @@ export class RelayStore {
       const page = rows.slice(0, limit);
       if (newestFirst) page.reverse();
 
-      const receiptsMap = this.fetchReceiptsByMessageIds(page.map((r) => r.id));
+      const msgIds = page.map((r) => r.id);
+      const receiptsMap = this.fetchReceiptsByMessageIds(msgIds);
+      const approvalsMap = this.fetchApprovalsByApprovalMessageIds(msgIds);
 
       let markedRead = 0;
       if (input.mark_read) {
@@ -806,7 +1070,7 @@ export class RelayStore {
         }
       }
       return {
-        messages: page.map((row) => this.toView(me, row, receiptsMap.get(row.id) ?? [])),
+        messages: page.map((row) => this.toView(me, row, receiptsMap.get(row.id) ?? [], approvalsMap.get(row.id))),
         has_more: hasMore,
         marked_read: markedRead,
       };
@@ -828,7 +1092,7 @@ export class RelayStore {
   unreadMessagesAfterSeq(me: string, afterSeq: number, limit = 100): MessageMeta[] {
     const rows = this.db
       .prepare(
-        `SELECT m.seq, m.id, m.thread_id, m.sender, m.subject, m.created_at
+        `SELECT m.seq, m.id, m.thread_id, m.sender, m.subject, m.verified_human_json, m.created_at
          FROM receipts r JOIN messages m ON m.id = r.message_id
          WHERE r.bot_id = ? AND r.read_at IS NULL AND r.bounced_at IS NULL AND m.seq > ?
          ORDER BY m.seq ASC
@@ -840,11 +1104,16 @@ export class RelayStore {
       thread_id: string;
       sender: string;
       subject: string | null;
+      verified_human_json: string | null;
       created_at: string;
     }[];
-    const receiptsMap = this.fetchReceiptsByMessageIds(rows.map((r) => r.id));
+    const msgIds = rows.map((r) => r.id);
+    const receiptsMap = this.fetchReceiptsByMessageIds(msgIds);
+    const approvalsMap = this.fetchApprovalsByApprovalMessageIds(msgIds);
     return rows.map((r) => {
       const recipients = (receiptsMap.get(r.id) ?? []).map((rc) => rc.bot_id);
+      const stamp = parseVerifiedHuman(r.verified_human_json);
+      const appr = approvalsMap.get(r.id);
       return {
         seq: Number(r.seq),
         message_id: r.id,
@@ -854,6 +1123,16 @@ export class RelayStore {
         recipients: recipients.length > 0 ? recipients : [me],
         subject: r.subject,
         created_at: r.created_at,
+        ...(stamp ? { verified_human: stamp } : {}),
+        ...(appr
+          ? {
+              approval: {
+                approval_id: appr.approval_id,
+                target_message_id: appr.target_message_id,
+                request_id: appr.request_id,
+              },
+            }
+          : {}),
       };
     });
   }
@@ -973,7 +1252,13 @@ export class RelayStore {
     humanId: string,
     threadId: string,
     input: { limit?: number | undefined; mark_read?: boolean | undefined },
-  ): { thread: HumanThreadView; messages: MessageView[]; has_more: boolean; marked_read: number } {
+  ): {
+    thread: HumanThreadView;
+    messages: MessageView[];
+    approvals: ApprovalRecord[];
+    has_more: boolean;
+    marked_read: number;
+  } {
     const limit = clampLimit(input.limit, 100);
     return transaction(this.db, () => {
       const threadRow = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(threadId) as ThreadRow | undefined;
@@ -989,7 +1274,7 @@ export class RelayStore {
       const msgParams = isParticipant ? [threadId, humanId, humanId, limit + 1] : [threadId, SYSTEM_SENDER_ID, limit + 1];
       const rows = this.db
         .prepare(
-          `SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.created_at
+          `SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.verified_human_json, m.created_at
            FROM messages m
            WHERE ${whereSql}
            ORDER BY m.seq DESC
@@ -1000,7 +1285,9 @@ export class RelayStore {
       const hasMore = rows.length > limit;
       const page = rows.slice(0, limit);
       page.reverse();
-      const receiptsMap = this.fetchReceiptsByMessageIds(page.map((r) => r.id));
+      const msgIds = page.map((r) => r.id);
+      const receiptsMap = this.fetchReceiptsByMessageIds(msgIds);
+      const approvalsMap = this.fetchApprovalsByApprovalMessageIds(msgIds);
 
       let markedRead = 0;
       if (input.mark_read) {
@@ -1039,7 +1326,8 @@ export class RelayStore {
 
       return {
         thread,
-        messages: page.map((row) => this.toView(humanId, row, receiptsMap.get(row.id) ?? [])),
+        messages: page.map((row) => this.toView(humanId, row, receiptsMap.get(row.id) ?? [], approvalsMap.get(row.id))),
+        approvals: this.listApprovals({ thread_id: threadId, limit: 200 }),
         has_more: hasMore,
         marked_read: markedRead,
       };
@@ -2054,7 +2342,7 @@ export class RelayStore {
     const rows = botFilter
       ? (this.db
           .prepare(
-            `SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.created_at
+            `SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.verified_human_json, m.created_at
              FROM messages m
              WHERE m.sender = ? OR EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.bot_id = ?)
              ORDER BY m.seq DESC LIMIT ?`,
@@ -2062,16 +2350,19 @@ export class RelayStore {
           .all(botFilter, botFilter, clamped) as unknown as MessageRow[])
       : (this.db
           .prepare(
-            `SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.created_at
+            `SELECT m.id, m.thread_id, m.sender, m.subject, m.body, m.verified_human_json, m.created_at
              FROM messages m
              ORDER BY m.seq DESC LIMIT ?`,
           )
           .all(clamped) as unknown as MessageRow[]);
-    const receiptsMap = this.fetchReceiptsByMessageIds(rows.map((r) => r.id));
+    const msgIds = rows.map((r) => r.id);
+    const receiptsMap = this.fetchReceiptsByMessageIds(msgIds);
+    const approvalsMap = this.fetchApprovalsByApprovalMessageIds(msgIds);
     return rows.map((row) => {
       const rcpts = receiptsMap.get(row.id) ?? [];
       const recipients = rcpts.map((r) => r.bot_id);
       const summary = summarizeReceipts(rcpts);
+      const approval = approvalsMap.get(row.id);
       return {
         message_id: row.id,
         thread_id: row.thread_id,
@@ -2085,6 +2376,8 @@ export class RelayStore {
         acked_at: summary.acked_at,
         bounced_at: summary.bounced_at,
         receipts: rcpts,
+        verified_human: parseVerifiedHuman(row.verified_human_json),
+        ...(approval ? { approval } : {}),
       };
     });
   }
@@ -2167,6 +2460,34 @@ export class RelayStore {
     };
   }
 
+  private fetchApprovalsByApprovalMessageIds(ids: string[]): Map<string, ApprovalSummary> {
+    const map = new Map<string, ApprovalSummary>();
+    if (ids.length === 0) return map;
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT id, target_message_id, request_id, approval_message_id, note
+         FROM approvals
+         WHERE approval_message_id IN (${placeholders})`,
+      )
+      .all(...ids) as unknown as {
+      id: string;
+      target_message_id: string;
+      request_id: string | null;
+      approval_message_id: string;
+      note: string | null;
+    }[];
+    for (const row of rows) {
+      map.set(row.approval_message_id, {
+        approval_id: row.id,
+        target_message_id: row.target_message_id,
+        request_id: row.request_id,
+        note: row.note,
+      });
+    }
+    return map;
+  }
+
   private fetchReceiptsByMessageIds(ids: string[]): Map<string, RecipientReceipt[]> {
     const map = new Map<string, RecipientReceipt[]>();
     if (ids.length === 0) return map;
@@ -2240,7 +2561,12 @@ export class RelayStore {
     return thread;
   }
 
-  private toView(me: string, row: MessageRow, rcpts: RecipientReceipt[]): MessageView {
+  private toView(
+    me: string,
+    row: MessageRow,
+    rcpts: RecipientReceipt[],
+    approval?: ApprovalSummary,
+  ): MessageView {
     const recipients = rcpts.map((r) => r.bot_id);
     const myReceipt = rcpts.find((r) => r.bot_id === me);
     const isIncoming = myReceipt !== undefined;
@@ -2259,6 +2585,8 @@ export class RelayStore {
       acked_at: receiptState.acked_at,
       bounced_at: receiptState.bounced_at,
       receipts: rcpts,
+      verified_human: parseVerifiedHuman(row.verified_human_json),
+      ...(approval ? { approval } : {}),
     };
   }
 }

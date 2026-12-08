@@ -24,8 +24,39 @@ export interface AppDeps {
   mountAdmin?: boolean | undefined;
 }
 
-function jsonRpcError(res: Response, status: number, code: number, message: string): void {
-  res.status(status).json({ jsonrpc: "2.0", error: { code, message }, id: null });
+function jsonRpcError(res: Response, status: number, code: number, message: string, id: string | number | null = null): void {
+  res.status(status).json({ jsonrpc: "2.0", error: { code, message }, id });
+}
+
+const FORBIDDEN_STAMP_FIELDS = ["verified_human", "approval"] as const;
+
+function hasForbiddenKey(obj: unknown): (typeof FORBIDDEN_STAMP_FIELDS)[number] | null {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  for (const key of FORBIDDEN_STAMP_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) return key;
+  }
+  return null;
+}
+
+function findForbiddenStampField(body: unknown): { key: string; id: string | number | null } | null {
+  const items = Array.isArray(body) ? body : [body];
+  for (const item of items) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const msg = item as Record<string, unknown>;
+    if (msg.method !== "tools/call") continue;
+    const params = msg.params;
+    if (!params || typeof params !== "object" || Array.isArray(params)) continue;
+    const p = params as Record<string, unknown>;
+    for (const candidate of [p, p.arguments, p._meta, p.metadata]) {
+      const key = hasForbiddenKey(candidate);
+      if (key) {
+        const rawId = msg.id;
+        const id = typeof rawId === "string" || typeof rawId === "number" ? rawId : null;
+        return { key, id };
+      }
+    }
+  }
+  return null;
 }
 
 function attachCommonMiddleware(app: express.Express, logRequests: boolean | undefined, label: string): void {
@@ -216,6 +247,18 @@ export function createBotApp(deps: AppDeps): express.Express {
   // --- MCP Streamable HTTP ---
   app.post("/mcp", requireBot, express.json({ limit: jsonLimit }), async (req, res) => {
     const botId = res.locals.botId as string;
+    const forged = findForbiddenStampField(req.body);
+    if (forged) {
+      store.audit(botId, "POST /mcp", [], "forbidden", `forged_${forged.key}`);
+      jsonRpcError(
+        res,
+        400,
+        -32602,
+        "verified_human and approval are server-set and cannot be supplied by clients",
+        forged.id,
+      );
+      return;
+    }
     const server = buildMcpServer({ botId, store, limiter, notifier: deps.notifier, events: deps.events });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {

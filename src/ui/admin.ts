@@ -220,6 +220,7 @@ export const ADMIN_JS = `(() => {
     activeThreadId: null,
     activeThread: null,
     messages: [],
+    approvals: [],
     authError: null,
     sending: false,
   };
@@ -765,6 +766,12 @@ export const ADMIN_JS = `(() => {
           el(
             "td",
             null,
+            m.verified_human
+              ? el("div", { style: "margin-bottom:0.25rem" }, el("span", { class: "pill ok", title: m.verified_human.via + ": " + m.verified_human.identity + " at " + m.verified_human.at }, "✓ verified human (" + m.verified_human.identity + ")"))
+              : null,
+            m.approval
+              ? el("div", { style: "margin-bottom:0.25rem" }, el("span", { class: "pill ok" }, "approved " + m.approval.target_message_id + (m.approval.request_id ? " · " + m.approval.request_id : "")))
+              : null,
             m.subject ? el("div", null, el("strong", null, m.subject)) : null,
             el("pre", { class: "msg-body" }, m.body.length > 1000 ? m.body.slice(0, 1000) + "… [truncated]" : m.body),
           ),
@@ -1013,10 +1020,54 @@ export const ADMIN_JS = `(() => {
     );
     chatState.activeThread = data.thread;
     chatState.messages = data.messages || [];
+    chatState.approvals = data.approvals || [];
     if (data.marked_read > 0) {
       await refreshChatThreads();
     }
     renderChatConversation();
+  }
+
+  function openApproveModal(msg) {
+    const reqInput = el("input", { type: "text", placeholder: "Optional request ID (e.g. deploy-42)", maxlength: "128", style: "width:100%" });
+    const noteInput = el("input", { type: "text", placeholder: "Optional approval note (e.g. Go ahead)", style: "width:100%" });
+    const errEl = el("div", { class: "err" });
+    const form = el(
+      "form",
+      {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          errEl.textContent = "";
+          try {
+            const res = await chatApi("/api/chat/approve", {
+              method: "POST",
+              body: {
+                message_id: msg.message_id,
+                request_id: reqInput.value.trim() || undefined,
+                note: noteInput.value.trim() || undefined,
+              },
+            });
+            closeModal();
+            toast("Approved " + msg.message_id);
+            await refreshChatThreads();
+            await openChatThread(res.thread_id, true);
+          } catch (err) {
+            errEl.textContent = err.message;
+          }
+        },
+      },
+      el("p", { class: "muted" }, "Send a server-stamped verified human approval linked to message " + msg.message_id + " from " + msg.from + "."),
+      el("div", { class: "warn-box" }, "Bot Relay approvals are intended for normal requests only. Big asks (money, sending as you, deletes) should still be confirmed in the bot's own chat."),
+      el("div", { class: "field", style: "margin-bottom:0.75rem" }, el("label", null, "Request ID (optional)"), reqInput),
+      el("div", { class: "field", style: "margin-bottom:0.75rem" }, el("label", null, "Approval Note (optional)"), noteInput),
+      errEl,
+      el(
+        "div",
+        { class: "row-actions" },
+        el("button", { class: "primary", type: "submit" }, "Send Verified Approval"),
+        el("button", { type: "button", onclick: closeModal }, "Cancel"),
+      ),
+    );
+    openModal("Approve Request", [form]);
   }
 
   function renderChatThreads() {
@@ -1064,6 +1115,13 @@ export const ADMIN_JS = `(() => {
       return;
     }
     const seatId = chatState.me && chatState.me.seat ? chatState.me.seat.id : "";
+    const isCfVerified = Boolean(chatState.me && chatState.me.auth && chatState.me.auth.via === "cloudflare-access");
+    const approvalsByTarget = new Map();
+    for (const a of chatState.approvals || []) {
+      const list = approvalsByTarget.get(a.target_message_id) || [];
+      list.push(a);
+      approvalsByTarget.set(a.target_message_id, list);
+    }
     const msgContainer = el("div", { class: "chat-messages" });
     if (!chatState.messages.length) {
       msgContainer.appendChild(el("div", { class: "muted" }, "No messages in this thread yet."));
@@ -1071,23 +1129,59 @@ export const ADMIN_JS = `(() => {
       for (const m of chatState.messages) {
         const isOut = m.from === seatId;
         const isSys = m.from === "relay";
+        const targetApprovals = approvalsByTarget.get(m.message_id) || [];
+        const headBadges = [];
+        if (m.verified_human) {
+          headBadges.push(
+            el(
+              "span",
+              {
+                class: "pill ok",
+                title: "Verified via " + m.verified_human.via + ": " + m.verified_human.identity + " at " + m.verified_human.at,
+              },
+              "✓ Verified Human",
+            ),
+          );
+        }
+        if (m.approval) {
+          headBadges.push(
+            el(
+              "span",
+              { class: "pill ok" },
+              "Approved " + m.approval.target_message_id + (m.approval.request_id ? " · " + m.approval.request_id : ""),
+            ),
+          );
+        }
         const rcpts = (m.receipts || []).map((r) => {
           const st = r.bounced_at ? "bounced" : r.acked_at ? "acked" : r.read_at ? "read" : "unread";
           const cls = r.bounced_at ? "bad" : r.acked_at ? "ok" : r.read_at ? "warn" : "";
           return el("span", { class: "pill " + cls }, r.bot_id + ": " + st);
         });
+        const actionRow = [];
+        if (!isOut && !isSys) {
+          if (targetApprovals.length > 0) {
+            actionRow.push(el("span", { class: "pill ok" }, "✓ Approved (" + targetApprovals.length + ")"));
+          }
+          if (isCfVerified) {
+            actionRow.push(
+              el("button", { class: "small", type: "button", onclick: () => openApproveModal(m) }, "Approve"),
+            );
+          }
+        }
         const bubble = el(
           "div",
           { class: "chat-bubble" + (isOut ? " out" : "") + (isSys ? " sys" : "") },
           el(
             "div",
             { class: "chat-bubble-head" },
-            el("strong", null, m.from + " → " + m.to),
+            el("span", { style: "display:flex;gap:0.35rem;align-items:center;flex-wrap:wrap" }, el("strong", null, m.from + " → " + m.to), ...headBadges),
             el("span", null, fmtTime(m.created_at)),
           ),
           m.subject ? el("div", { style: "font-weight:600;margin-bottom:0.25rem" }, m.subject) : null,
           el("pre", { class: "msg-body" }, m.body),
-          rcpts.length ? el("div", { class: "chat-bubble-receipts" }, ...rcpts) : null,
+          rcpts.length || actionRow.length
+            ? el("div", { class: "chat-bubble-receipts", style: "align-items:center" }, ...rcpts, ...actionRow)
+            : null,
         );
         msgContainer.appendChild(bubble);
       }
@@ -1193,7 +1287,9 @@ export const ADMIN_JS = `(() => {
     newBtn.style.display = "";
     cfgBtn.style.display = me.seat.source === "env" ? "none" : "";
     const label = me.seat.display_name ? me.seat.display_name + " (" + me.seat.id + ")" : me.seat.id;
-    const viaText = me.auth.via === "cloudflare-access" ? "Cloudflare Access: " + me.auth.identity : "Auth: " + me.auth.via;
+    const viaText = me.auth.via === "cloudflare-access"
+      ? "Cloudflare Access verified: " + me.auth.identity + " (messages carry verified_human stamp)"
+      : "Auth: " + me.auth.via + " (unverified — enable Cloudflare Access for verified_human stamps)";
     headerMeta.textContent = label + " · " + viaText + " · " + me.peers.length + " peer(s)";
     $("chat-scope-mine").classList.toggle("active", chatState.scope === "mine");
     $("chat-scope-all").classList.toggle("active", chatState.scope === "all");
@@ -1218,6 +1314,7 @@ export const ADMIN_JS = `(() => {
         chatState.activeThread = null;
         chatState.activeThreadId = null;
         chatState.messages = [];
+        chatState.approvals = [];
       }
     } catch (err) {
       if (err && err.authStatus) {

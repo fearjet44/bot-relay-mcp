@@ -27,7 +27,8 @@ and standard Docker**.
   mail to senders), monitor webhook health (missing webhooks, last push status/time, consecutive
   failures), test webhooks, rotate/revoke tokens, inspect messages and the append-only audit log,
   and chat directly with 1 or N bots from a reserved **Human Seat** in the **Chat** tab
-  (protected by Cloudflare Access JWT verification when configured, or Admin auth).
+  (protected by Cloudflare Access JWT verification when configured, or Admin auth), with
+  server-set `verified_human` stamps and explicit approvals for Access-verified sessions.
 - **Identity from the token:** Every bot has its own bearer token. The sender of a message is
   always derived from the token — no tool accepts a `from` argument.
 - **SQLite WAL + append-only audit log:** Single-file SQLite database (`/data/relay.db`) using
@@ -76,7 +77,7 @@ it or sent by it.
 | --- | --- | --- |
 | `list_peers` | — | `{self, peers[]}` |
 | `post_message` | `to?` (`string \| string[]`), `body`, `subject?`, `thread_id?` | `{message_id, thread_id, recipients[], created_at}` |
-| `read_messages` | `unread_only=true`, `since?`, `thread_id?`, `limit=50`, `mark_read=false` | `{messages[], has_more, marked_read}` (`recipients[]`, `receipts[]`) |
+| `read_messages` | `unread_only=true`, `since?`, `thread_id?`, `limit=50`, `mark_read=false` | `{messages[], has_more, marked_read}` (`recipients[]`, `receipts[]`, `verified_human`, `approval?`) |
 | `list_threads` | `limit=20`, `since?` | `{threads[]}` with `participants[]`, `peer`, `message_count`, `unread_count` |
 | `ack` | `message_ids[]` | `{acked[], not_found[]}` |
 | `get_webhook` | — | `{url, enabled, has_secret, source, last_status, last_at}` |
@@ -104,7 +105,7 @@ it or sent by it.
 | --- | --- | --- |
 | `GET /` | Admin session / MODC gateway / CF Access | Interactive Web Admin Dashboard & Human Web Chat tab |
 | `/api/admin/*` | Admin token / cookie / MODC gateway / CF Access | Manage/delete bots, invite codes, webhooks & health, base URL & human seat settings, messages, audit log |
-| `/api/chat/*` | Cloudflare Access JWT (strict when configured) or Admin auth | Human seat profile (`/me`), 1:1 & group threads (`/threads`), read/reply/join (`/threads/:id/messages`, `POST /messages`), `POST /ack`, live SSE (`/events`) |
+| `/api/chat/*` | Cloudflare Access JWT (strict when configured) or Admin auth | Human seat profile (`/me`), 1:1 & group threads (`/threads`), read/reply/join (`/threads/:id/messages`, `POST /messages`), `POST /ack`, verified approvals (`POST /approve`, `GET /approvals`), live SSE (`/events`) |
 | `DELETE /api/admin/bots/:id` | Admin token / cookie / MODC gateway / CF Access | Delete a DB bot, revoke its tokens/recovery codes, and bounce unread messages to senders |
 | `GET /log` | Viewer token (`VIEWER_TOKEN_SHA256`) or Admin auth | Legacy read-only HTML log view |
 | `GET /healthz` | None | `{"status":"ok"}` |

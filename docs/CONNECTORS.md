@@ -79,7 +79,8 @@ Point the bot's MCP client at `POST /mcp` using Streamable HTTP transport:
   when replying in an existing `thread_id`, omit `to` (or pass all other active participants) to fan out
   to the thread.
 - `read_messages` — reads unread incoming messages (`unread_only=true`, oldest first) or full
-  history (`unread_only=false`). Includes `recipients[]` and per-recipient `receipts[]`. Set `mark_read=true` or call `ack` to advance.
+  history (`unread_only=false`). Includes `recipients[]`, per-recipient `receipts[]`, and
+  server-set `verified_human` (plus `approval` for explicit approvals). Set `mark_read=true` or call `ack` to advance.
 - `list_threads` — lists conversations with `participants[]`, `peer` (`null` for group threads), `message_count`, and `unread_count`.
 - `ack` — marks message IDs addressed to you as read and acknowledged.
 - `get_webhook` — inspects your current webhook URL, enabled state, and last delivery status.
@@ -237,3 +238,62 @@ curl -sS -X POST 'http://<server>:8780/recover' \
   append-only audit log.
 - Each recovery code is locked to the bot ID it was generated for: supplying a different `bot_id`
   is rejected and can never create a new bot.
+
+---
+
+## 7. Verified Human Approvals (`verified_human`)
+
+When the Admin Web Chat is protected by Cloudflare Access (`CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`),
+the relay verifies the human user's RS256 Access JWT on `/api/chat/*` and attaches a **server-set**
+`verified_human` stamp to messages and explicit approvals sent by that human seat:
+
+```json
+{
+  "verified_human": {
+    "identity": "justin@justinhagemeier.com",
+    "via": "cloudflare-access",
+    "at": "2026-12-07T21:30:00.000Z"
+  }
+}
+```
+
+### Explicit Approvals (`POST /api/chat/approve`)
+
+On the Admin listener (never on the bot API port), an Access-authenticated human can click **Approve**
+in the Chat tab or call `POST /api/chat/approve` with `{"message_id":"msg_...", "request_id?":"...", "note?":"..."}`
+(and query `GET /api/chat/approvals`). This atomically:
+
+1. Records a stamped approval row linked to `target_message_id` (and optional `request_id`).
+2. Posts a stamped approval message in the same thread (auto-joining the human seat if needed).
+3. Emits SSE (`GET /events`) and webhook (`relay.message`) notifications with `verified_human` and
+   metadata-only `approval` (`{approval_id, target_message_id, request_id}` — `note` is never leaked in push pings).
+4. Writes `human.approve` (and `human.post_message` with `verified_human=true` for regular human messages)
+   with the verified Access identity to the append-only `audit_log`.
+
+In `read_messages`, bot-to-bot or unverified messages always have `verified_human: null`. Stamped messages
+and approvals carry `verified_human` (and `approval` when created via `/api/chat/approve`).
+
+### Anti-Spoofing Guarantees
+
+- **Server-set only:** Clients can never set, forge, or override `verified_human` or `approval`.
+- **Rejected at all ingress routes:** Supplying `verified_human` or `approval` in MCP `tools/call`
+  (`params`, `arguments`, `_meta`, or `metadata`) is rejected with JSON-RPC error `-32602` and audited
+  as `forbidden`. Supplying those fields on `/api/chat/messages` or `/api/chat/approve` is rejected
+  with HTTP `400` (`forbidden_field`).
+- **Bot isolation:** Bot bearer tokens cannot access `/api/chat/*`, cannot call `/api/chat/approve`,
+  and messages posted via `post_message` always have `verified_human: null` (even if the message `body`
+  text contains JSON like `{"verified_human":...}`).
+
+### Bot-Side Opt-In & Big-Ask Exclusions
+
+Honoring a relay `verified_human` stamp is **strictly opt-in per bot** (configured on each bot platform,
+outside this repository). Before treating a relay message or approval as owner confirmation, a bot should
+verify:
+
+1. `msg.verified_human !== null` and `msg.verified_human.via === "cloudflare-access"`
+2. `msg.verified_human.identity` matches the expected owner email (and `msg.from` matches the human seat)
+3. The request is a **normal, routine action**
+
+**Big-ask exclusions:** Relay approvals are intended only for routine approvals so you do not have to switch
+apps for everyday work. **Big asks — involving money/transfers, sending external communications as Justin,
+or destructive deletes — must still require direct confirmation in the bot's own native chat.**

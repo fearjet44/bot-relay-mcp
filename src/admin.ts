@@ -14,7 +14,7 @@ import type { EventHub } from "./events.ts";
 import { SERVER_VERSION } from "./mcp.ts";
 import type { Notifier } from "./notify.ts";
 import { RateLimiter } from "./ratelimit.ts";
-import { RelayError, type RelayStore } from "./store.ts";
+import { RelayError, type MessageMeta, type RelayStore } from "./store.ts";
 import { ADMIN_CSS, ADMIN_JS, renderAdminPage, renderLoginPage } from "./ui/admin.ts";
 import { renderLogPage } from "./viewer.ts";
 
@@ -59,10 +59,12 @@ export function relayErrorStatus(code: string): number {
     case "invite_expired":
     case "invite_exhausted":
     case "recovery_code_used":
+    case "verified_access_required":
       return 403;
     case "unknown_bot":
     case "invite_not_found":
     case "thread_not_found":
+    case "message_not_found":
       return 404;
     case "bot_already_exists":
     case "managed_by_env":
@@ -777,6 +779,14 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
     }),
   );
 
+  const fanOutMessage = (recipients: string[], meta: Omit<MessageMeta, "to">): void => {
+    for (const recipient of recipients) {
+      const eventMeta: MessageMeta = { ...meta, to: recipient };
+      deps.events?.publish(eventMeta);
+      deps.notifier?.messagePosted(eventMeta);
+    }
+  };
+
   router.post(
     "/api/chat/messages",
     requireHumanChat,
@@ -784,7 +794,18 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
     handleAdmin((req, res) => {
       const seat = requireConfiguredSeat(res);
       if (!seat) return;
+      const auth = res.locals.humanAuth as HumanChatAuth;
       const raw = (req.body ?? {}) as Record<string, unknown>;
+      for (const forbidden of ["verified_human", "approval"] as const) {
+        if (Object.prototype.hasOwnProperty.call(raw, forbidden)) {
+          store.audit(seat.id, "human.post_message", [], "forbidden", chatAuditDetail(res, `forged_${forbidden}`));
+          res.status(400).json({
+            error: "forbidden_field",
+            message: `${forbidden} is server-set and cannot be supplied by clients`,
+          });
+          return;
+        }
+      }
       let to: string | string[] | undefined;
       if (raw.to !== undefined) {
         if (typeof raw.to === "string") {
@@ -810,32 +831,40 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
       }
 
       const subject = raw.subject?.trim() || null;
-      const posted = store.postMessageAsHuman(seat.id, {
-        to,
-        body: raw.body,
-        subject: raw.subject,
-        thread_id: raw.thread_id,
-      });
+      const verifiedIdentity =
+        auth.via === "cloudflare-access" ? { identity: auth.identity, via: "cloudflare-access" as const } : null;
+      const posted = store.postMessageAsHuman(
+        seat.id,
+        {
+          to,
+          body: raw.body,
+          subject: raw.subject,
+          thread_id: raw.thread_id,
+        },
+        verifiedIdentity,
+      );
 
       if (posted.joined_thread) {
         store.audit(seat.id, "human.join_thread", [], "ok", chatAuditDetail(res, posted.thread_id));
       }
-      store.audit(seat.id, "human.post_message", [posted.message_id], "ok", chatAuditDetail(res));
+      store.audit(
+        seat.id,
+        "human.post_message",
+        [posted.message_id],
+        "ok",
+        chatAuditDetail(res, posted.verified_human ? "verified_human=true" : undefined),
+      );
 
-      for (const recipient of posted.recipients) {
-        const eventMeta = {
-          seq: posted.seq,
-          message_id: posted.message_id,
-          thread_id: posted.thread_id,
-          from: seat.id,
-          to: recipient,
-          recipients: posted.recipients,
-          subject,
-          created_at: posted.created_at,
-        };
-        deps.events?.publish(eventMeta);
-        deps.notifier?.messagePosted(eventMeta);
-      }
+      fanOutMessage(posted.recipients, {
+        seq: posted.seq,
+        message_id: posted.message_id,
+        thread_id: posted.thread_id,
+        from: seat.id,
+        recipients: posted.recipients,
+        subject,
+        created_at: posted.created_at,
+        ...(posted.verified_human ? { verified_human: posted.verified_human } : {}),
+      });
 
       res.status(201).json({
         message_id: posted.message_id,
@@ -844,6 +873,114 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
         recipients: posted.recipients,
         created_at: posted.created_at,
         joined_thread: posted.joined_thread,
+        verified_human: posted.verified_human,
+      });
+    }),
+  );
+
+  router.post(
+    "/api/chat/approve",
+    requireHumanChat,
+    chatJsonBody,
+    handleAdmin((req, res) => {
+      const seat = requireConfiguredSeat(res);
+      if (!seat) return;
+      const auth = res.locals.humanAuth as HumanChatAuth;
+      const raw = (req.body ?? {}) as Record<string, unknown>;
+      if (Object.prototype.hasOwnProperty.call(raw, "verified_human")) {
+        store.audit(seat.id, "human.approve", [], "forbidden", chatAuditDetail(res, "forged_verified_human"));
+        res.status(400).json({
+          error: "forbidden_field",
+          message: "verified_human is server-set and cannot be supplied by clients",
+        });
+        return;
+      }
+      if (auth.via !== "cloudflare-access") {
+        store.audit(seat.id, "human.approve", [], "forbidden", chatAuditDetail(res, "verified_access_required"));
+        res.status(403).json({
+          error: "verified_access_required",
+          message: "Explicit human approvals require Cloudflare Access JWT verification",
+        });
+        return;
+      }
+      if (typeof raw.message_id !== "string" || !raw.message_id.trim()) {
+        res.status(400).json({ error: "invalid_message_id", message: "message_id must be a non-empty string" });
+        return;
+      }
+      if (raw.request_id !== undefined && typeof raw.request_id !== "string") {
+        res.status(400).json({ error: "invalid_request_id", message: "request_id must be a string" });
+        return;
+      }
+      if (raw.note !== undefined && typeof raw.note !== "string") {
+        res.status(400).json({ error: "invalid_note", message: "note must be a string" });
+        return;
+      }
+
+      const created = store.createHumanApproval(seat.id, {
+        message_id: raw.message_id,
+        request_id: raw.request_id,
+        note: raw.note,
+        verified_identity: { identity: auth.identity, via: "cloudflare-access" },
+      });
+
+      if (created.joined_thread) {
+        store.audit(seat.id, "human.join_thread", [], "ok", chatAuditDetail(res, created.approval.thread_id));
+      }
+      const detailParts = [
+        `approval_id=${created.approval.approval_id}`,
+        `target=${created.approval.target_message_id}`,
+        ...(created.approval.request_id ? [`request_id=${created.approval.request_id}`] : []),
+      ];
+      store.audit(
+        seat.id,
+        "human.approve",
+        [created.approval.target_message_id, created.approval.approval_message_id],
+        "ok",
+        chatAuditDetail(res, detailParts.join(",")),
+      );
+
+      fanOutMessage(created.recipients, {
+        seq: created.seq,
+        message_id: created.approval.approval_message_id,
+        thread_id: created.approval.thread_id,
+        from: seat.id,
+        recipients: created.recipients,
+        subject: created.subject,
+        created_at: created.approval.created_at,
+        verified_human: created.approval.verified_human,
+        approval: {
+          approval_id: created.approval.approval_id,
+          target_message_id: created.approval.target_message_id,
+          request_id: created.approval.request_id,
+        },
+      });
+
+      res.status(201).json({
+        ...created.approval,
+        recipients: created.recipients,
+        joined_thread: created.joined_thread,
+      });
+    }),
+  );
+
+  router.get(
+    "/api/chat/approvals",
+    requireHumanChat,
+    handleAdmin((req, res) => {
+      const seat = requireConfiguredSeat(res);
+      if (!seat) return;
+      const threadId = typeof req.query.thread_id === "string" && req.query.thread_id.trim() ? req.query.thread_id.trim() : undefined;
+      const messageId = typeof req.query.message_id === "string" && req.query.message_id.trim() ? req.query.message_id.trim() : undefined;
+      const requestId = typeof req.query.request_id === "string" && req.query.request_id.trim() ? req.query.request_id.trim() : undefined;
+      const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+      const limit = rawLimit !== undefined && Number.isFinite(rawLimit) ? rawLimit : undefined;
+      res.json({
+        approvals: store.listApprovals({
+          thread_id: threadId,
+          message_id: messageId,
+          request_id: requestId,
+          limit,
+        }),
       });
     }),
   );

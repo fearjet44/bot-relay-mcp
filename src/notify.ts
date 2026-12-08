@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import type { NotifyTarget } from "./config.ts";
-import type { RelayStore } from "./store.ts";
+import type { ApprovalEventMeta, RelayStore, VerifiedHumanStamp } from "./store.ts";
 
 export interface MessageEvent {
   message_id: string;
@@ -10,6 +10,8 @@ export interface MessageEvent {
   recipients?: string[] | undefined;
   subject: string | null;
   created_at: string;
+  verified_human?: VerifiedHumanStamp | undefined;
+  approval?: ApprovalEventMeta | undefined;
 }
 
 export interface NotifierOptions {
@@ -76,8 +78,16 @@ export class Notifier {
     }
     const batch = this.pending.get(event.to);
     if (batch) {
-      batch.events.push(event);
-      return;
+      const prev = batch.events.at(-1)!;
+      const canCoalesce =
+        Boolean(prev.verified_human) === Boolean(event.verified_human) &&
+        !prev.approval &&
+        !event.approval;
+      if (canCoalesce) {
+        batch.events.push(event);
+        return;
+      }
+      this.flush(event.to);
     }
     const timer = setTimeout(() => this.flush(event.to), this.coalesceMs).unref();
     this.pending.set(event.to, { events: [event], timer });
@@ -149,6 +159,8 @@ export class Notifier {
       subject: latest.subject,
       created_at: latest.created_at,
       message_ids: messageIds,
+      ...(latest.verified_human ? { verified_human: latest.verified_human } : {}),
+      ...(latest.approval ? { approval: latest.approval } : {}),
     });
 
     let attempts = 0;

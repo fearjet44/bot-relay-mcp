@@ -134,7 +134,8 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
       description:
         "Reads messages you received or sent. By default returns only unread messages addressed to you, oldest first. " +
         "With unread_only=false it includes your sent messages too (most recent `limit`, or everything after `since`, " +
-        "oldest first). Reading does not change state unless mark_read=true. Returns `recipients` and per-recipient `receipts` (read_at/acked_at).",
+        "oldest first). Reading does not change state unless mark_read=true. Returns `recipients`, per-recipient `receipts` (read_at/acked_at), " +
+        "and server-set `verified_human` (and `approval` when linked to an explicit approval) for Cloudflare Access-verified human messages.",
       inputSchema: {
         unread_only: z.boolean().optional().describe("Only unread messages addressed to you (default true)"),
         since: z.string().optional().describe("ISO-8601 timestamp; only messages created after it"),

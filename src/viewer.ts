@@ -36,7 +36,7 @@ export function renderLogPage(opts: {
     .map(
       (m) => `<tr>
   <td><code>${escapeHtml(m.created_at)}</code></td>
-  <td>${escapeHtml(m.from)} → ${escapeHtml(m.to)}</td>
+  <td>${escapeHtml(m.from)} → ${escapeHtml(m.to)}${m.verified_human ? `<br><span class="ok">verified human (${escapeHtml(m.verified_human.identity)})</span>` : ""}${m.approval ? `<br><span class="ok">approval (${escapeHtml(m.approval.target_message_id)}${m.approval.request_id ? ` · ${escapeHtml(m.approval.request_id)}` : ""})</span>` : ""}</td>
   <td><code>${escapeHtml(m.thread_id)}</code><br><code>${escapeHtml(m.message_id)}</code></td>
   <td>${m.subject ? `<strong>${escapeHtml(m.subject)}</strong><br>` : ""}<pre>${escapeHtml(preview(m.body))}</pre></td>
   <td>${renderMessageState(m)}</td>

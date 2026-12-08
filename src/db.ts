@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS threads (
@@ -22,16 +22,32 @@ CREATE TABLE IF NOT EXISTS thread_participants (
 CREATE INDEX IF NOT EXISTS thread_participants_participant ON thread_participants(participant_id, thread_id);
 
 CREATE TABLE IF NOT EXISTS messages (
-  seq        INTEGER PRIMARY KEY AUTOINCREMENT,
-  id         TEXT NOT NULL UNIQUE,
-  thread_id  TEXT NOT NULL REFERENCES threads(id),
-  sender     TEXT NOT NULL,
-  subject    TEXT,
-  body       TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  seq                INTEGER PRIMARY KEY AUTOINCREMENT,
+  id                 TEXT NOT NULL UNIQUE,
+  thread_id          TEXT NOT NULL REFERENCES threads(id),
+  sender             TEXT NOT NULL,
+  subject            TEXT,
+  body               TEXT NOT NULL,
+  verified_human_json TEXT,
+  created_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender, seq);
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, seq);
+
+CREATE TABLE IF NOT EXISTS approvals (
+  id                  TEXT PRIMARY KEY,
+  target_message_id   TEXT NOT NULL REFERENCES messages(id),
+  thread_id           TEXT NOT NULL REFERENCES threads(id),
+  request_id          TEXT,
+  approval_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+  approver_seat_id    TEXT NOT NULL,
+  note                TEXT,
+  verified_human_json TEXT NOT NULL,
+  created_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS approvals_target_msg ON approvals(target_message_id, created_at);
+CREATE INDEX IF NOT EXISTS approvals_thread ON approvals(thread_id, created_at);
+CREATE INDEX IF NOT EXISTS approvals_request ON approvals(request_id) WHERE request_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS receipts (
   message_id TEXT NOT NULL REFERENCES messages(id),
@@ -195,6 +211,9 @@ export function openDatabase(path: string): DatabaseSync {
     if (msgHasRecipient) {
       db.exec("DROP INDEX IF EXISTS messages_recipient;");
       db.exec("ALTER TABLE messages DROP COLUMN recipient;");
+    }
+    if (!msgCols.some((c) => c.name === "verified_human_json")) {
+      db.exec("ALTER TABLE messages ADD COLUMN verified_human_json TEXT;");
     }
 
     db.exec(`

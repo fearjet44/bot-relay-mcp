@@ -162,6 +162,8 @@ function formatMessageFrame(event: MessageMeta): string {
     recipients: event.recipients,
     subject: event.subject,
     created_at: event.created_at,
+    ...(event.verified_human ? { verified_human: event.verified_human } : {}),
+    ...(event.approval ? { approval: event.approval } : {}),
   });
   return `id: ${event.seq}\nevent: message\ndata: ${payload}\n\n`;
 }

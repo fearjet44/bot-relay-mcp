@@ -171,7 +171,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 5);
+        assert.equal(ver.user_version, 6);
         const msg = upgraded.prepare("SELECT body FROM messages WHERE id = 'msg_1'").get() as { body: string };
         assert.equal(msg.body, "hello");
         // v2 + v3 + v4 + v5 tables & columns exist
@@ -233,7 +233,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 5);
+        assert.equal(ver.user_version, 6);
         const tokenCols = upgraded.prepare("PRAGMA table_info(bot_tokens)").all() as { name: string }[];
         assert.ok(tokenCols.some((c) => c.name === "expires_at"), "bot_tokens.expires_at column should be added");
         const botCols = upgraded.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
@@ -296,7 +296,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 5);
+        assert.equal(ver.user_version, 6);
         const botCols = upgraded.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
         assert.ok(botCols.some((c) => c.name === "webhook_consecutive_failures"));
         const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string; pk: number }[];
@@ -369,7 +369,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 5);
+        assert.equal(ver.user_version, 6);
 
         const store = new RelayStore(upgraded, [], { maxBodyBytes: 65536, maxSubjectChars: 200 });
 
@@ -412,6 +412,66 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
         const threadsC = store.listThreads("bot-c", {});
         assert.equal(threadsC.threads[0]!.peer, null);
         assert.deepEqual(threadsC.threads[0]!.participants, ["bot-a", "bot-b", "bot-c"]);
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("migrates a v5 SQLite database cleanly to v6 with verified_human_json and approvals table", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bot-relay-migrate-v5-"));
+    const dbPath = join(dir, "relay.db");
+    try {
+      const v5 = new DatabaseSync(dbPath);
+      v5.exec(`
+        CREATE TABLE threads (id TEXT PRIMARY KEY, subject TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL, last_message_at TEXT NOT NULL);
+        CREATE TABLE thread_participants (thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, participant_id TEXT NOT NULL, joined_at TEXT NOT NULL, PRIMARY KEY (thread_id, participant_id));
+        CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, thread_id TEXT NOT NULL REFERENCES threads(id), sender TEXT NOT NULL, subject TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE receipts (message_id TEXT NOT NULL REFERENCES messages(id), bot_id TEXT NOT NULL, read_at TEXT, acked_at TEXT, bounced_at TEXT, PRIMARY KEY (message_id, bot_id));
+        CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, bot_id TEXT, tool TEXT NOT NULL, message_ids TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL, detail TEXT);
+        CREATE TABLE bots (id TEXT PRIMARY KEY, display_name TEXT, created_at TEXT NOT NULL, last_seen_at TEXT, revoked_at TEXT, webhook_url TEXT, webhook_secret_enc TEXT, webhook_enabled INTEGER NOT NULL DEFAULT 1, webhook_last_status TEXT, webhook_last_at TEXT, webhook_consecutive_failures INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE bot_tokens (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, label TEXT, created_at TEXT NOT NULL, expires_at TEXT, revoked_at TEXT, last_used_at TEXT);
+        CREATE TABLE recovery_codes (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, code_hash TEXT NOT NULL UNIQUE, code_prefix TEXT NOT NULL, created_at TEXT NOT NULL, used_at TEXT, revoked_at TEXT);
+        CREATE TABLE invite_codes (id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, code_prefix TEXT NOT NULL, bot_id TEXT, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, expires_at TEXT, created_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT);
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+        INSERT INTO bots (id, display_name, created_at) VALUES ('bot-a', 'Bot A', '2026-01-01T00:00:00Z');
+        INSERT INTO threads VALUES ('thr_v5', 'Migrated v5', 'bot-a', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO thread_participants VALUES ('thr_v5', 'bot-a', '2026-01-01T00:00:00Z');
+        INSERT INTO thread_participants VALUES ('thr_v5', 'justin', '2026-01-01T00:00:00Z');
+        INSERT INTO messages (id, thread_id, sender, subject, body, created_at) VALUES ('msg_v5_1', 'thr_v5', 'bot-a', 'Migrated v5', 'Can I deploy?', '2026-01-01T00:00:00Z');
+        INSERT INTO receipts VALUES ('msg_v5_1', 'justin', NULL, NULL, NULL);
+        PRAGMA user_version = 5;
+      `);
+      v5.close();
+
+      const upgraded = openDatabase(dbPath);
+      try {
+        const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
+        assert.equal(ver.user_version, 6);
+        assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='approvals'").get());
+
+        const store = new RelayStore(upgraded, [], { maxBodyBytes: 65536, maxSubjectChars: 200 }, {
+          humanSeat: { id: "justin", displayName: "Justin" },
+        });
+        const before = store.readMessages("justin", { unread_only: false, thread_id: "thr_v5" });
+        assert.equal(before.messages.length, 1);
+        assert.equal(before.messages[0]!.verified_human, null);
+
+        const approved = store.createHumanApproval("justin", {
+          message_id: "msg_v5_1",
+          request_id: "req-v5-migrated",
+          note: "Ship it",
+          verified_identity: { identity: "justin@example.com", via: "cloudflare-access" },
+        });
+        assert.equal(approved.approval.target_message_id, "msg_v5_1");
+        assert.equal(approved.approval.verified_human.via, "cloudflare-access");
+
+        const botInbox = store.readMessages("bot-a", { thread_id: "thr_v5" });
+        assert.equal(botInbox.messages.length, 1);
+        assert.equal(botInbox.messages[0]!.verified_human?.identity, "justin@example.com");
+        assert.equal(botInbox.messages[0]!.approval?.request_id, "req-v5-migrated");
       } finally {
         upgraded.close();
       }
