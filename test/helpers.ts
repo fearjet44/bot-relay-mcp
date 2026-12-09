@@ -57,6 +57,7 @@ export function makeHarness(envOverrides: Record<string, string> = {}, opts?: { 
     envNotify: config.notify,
     tokenOverlapSeconds: config.tokenOverlapSeconds,
     humanSeat: config.humanSeat,
+    attachmentsDir: config.attachmentsDir,
   });
   return {
     dir,

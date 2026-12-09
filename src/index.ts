@@ -1,6 +1,7 @@
 import type { Server } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createAdminApp, createBotApp } from "./app.ts";
+import { startAttachmentSweep } from "./attachments.ts";
 import { generateAdminPassword, sha256 } from "./auth.ts";
 import { botIds, ConfigError, loadConfig } from "./config.ts";
 import { loadOrCreateEncryptionKey } from "./crypto.ts";
@@ -29,6 +30,7 @@ function main(): void {
     envNotify: config.notify,
     tokenOverlapSeconds: config.tokenOverlapSeconds,
     humanSeat: config.humanSeat,
+    attachmentsDir: config.attachmentsDir,
   });
 
   if (config.bootstrapInvite) {
@@ -63,6 +65,7 @@ function main(): void {
 
   const events = new EventHub(store);
   const notifier = new Notifier((botId) => store.getWebhookTarget(botId), store, { log: true });
+  const attachmentSweep = startAttachmentSweep(store, { log: true });
 
   const sharedDeps = {
     config,
@@ -114,6 +117,7 @@ function main(): void {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`${signal} received, shutting down`);
+    attachmentSweep.stop();
     events.closeAll();
     const closers = servers.map(
       (srv) =>

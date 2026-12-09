@@ -176,6 +176,7 @@ function formatMessageFrame(event: MessageMeta): string {
     created_at: event.created_at,
     ...(event.verified_human ? { verified_human: event.verified_human } : {}),
     ...(event.approval ? { approval: event.approval } : {}),
+    ...(event.attachment_count ? { attachment_count: event.attachment_count } : {}),
   });
   return `id: ${event.seq}\nevent: message\ndata: ${payload}\n\n`;
 }

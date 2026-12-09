@@ -34,6 +34,15 @@ function renderMessageState(m: ViewerMessage): string {
   return receiptStateLabel(m);
 }
 
+function renderAttachments(m: ViewerMessage): string {
+  if (!m.attachments || m.attachments.length === 0) return "";
+  const items = m.attachments.map(
+    (a) =>
+      `<code>${escapeHtml(a.filename)}</code> (${a.size_bytes} B${a.expired ? ", expired" : ""})`,
+  );
+  return `<div class="att">Attachments: ${items.join(" · ")}</div>`;
+}
+
 export function renderLogPage(opts: {
   hostname: string | undefined;
   messages: ViewerMessage[];
@@ -46,7 +55,7 @@ export function renderLogPage(opts: {
   <td><code>${escapeHtml(m.created_at)}</code></td>
   <td>${escapeHtml(m.from)} → ${escapeHtml(m.to)}${m.verified_human ? `<br><span class="ok">verified human (${escapeHtml(m.verified_human.identity)})</span>` : ""}${m.approval ? `<br><span class="ok">approval (${escapeHtml(m.approval.target_message_id)}${m.approval.request_id ? ` · ${escapeHtml(m.approval.request_id)}` : ""})</span>` : ""}</td>
   <td><code>${escapeHtml(m.thread_id)}</code><br><code>${escapeHtml(m.message_id)}</code></td>
-  <td>${m.subject ? `<strong>${escapeHtml(m.subject)}</strong><br>` : ""}<pre>${escapeHtml(preview(m.body))}</pre></td>
+  <td>${m.subject ? `<strong>${escapeHtml(m.subject)}</strong><br>` : ""}<pre>${escapeHtml(preview(m.body))}</pre>${renderAttachments(m)}</td>
   <td>${renderMessageState(m)}</td>
 </tr>`,
     )

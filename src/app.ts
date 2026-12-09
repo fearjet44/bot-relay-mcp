@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { createAdminRouter, deriveSessionSecret, relayErrorStatus, resolvePublicBaseUrl } from "./admin.ts";
+import { createAdminRouter, deriveSessionSecret, relayErrorStatus, resolvePublicBaseUrl, sendAttachmentResponse } from "./admin.ts";
 import { authenticateBot, extractBotToken, sha256 } from "./auth.ts";
 import type { Config } from "./config.ts";
 import type { EventHub } from "./events.ts";
@@ -112,7 +112,11 @@ export function createBotApp(deps: AppDeps): express.Express {
   const { config, store } = deps;
   const limiter = deps.limiter ?? new RateLimiter(config.rateLimitPerMinute);
   const registerLimiter = deps.registerLimiter ?? new RateLimiter(config.registerRateLimitPerMinute);
-  const jsonLimit = Math.max(256 * 1024, config.maxBodyBytes * 8);
+  const jsonLimit = Math.max(
+    256 * 1024,
+    config.maxBodyBytes * 8,
+    Math.ceil(config.maxAttachmentBytes * config.maxAttachmentsPerMessage * 1.4) + 256 * 1024,
+  );
   const mountAdmin = deps.mountAdmin ?? config.adminPort === undefined;
 
   const app = express();
@@ -259,7 +263,15 @@ export function createBotApp(deps: AppDeps): express.Express {
       );
       return;
     }
-    const server = buildMcpServer({ botId, store, limiter, notifier: deps.notifier, events: deps.events });
+    const publicBaseUrl = resolvePublicBaseUrl(config, req, store);
+    const server = buildMcpServer({
+      botId,
+      store,
+      limiter,
+      notifier: deps.notifier,
+      events: deps.events,
+      publicBaseUrl,
+    });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();
@@ -293,6 +305,31 @@ export function createBotApp(deps: AppDeps): express.Express {
           : undefined;
     const lastEventId = rawLastId !== undefined && /^\d+$/.test(rawLastId) ? Number(rawLastId) : undefined;
     deps.events.subscribe(botId, res, lastEventId);
+  });
+
+  // --- Attachment downloads (strictly sender & recipients) ---
+  app.get("/attachments/:id", requireBot, (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const botId = res.locals.botId as string;
+    if (!limiter.tryConsume(botId)) {
+      store.audit(botId, "GET /attachments/:id", [], "rate_limited");
+      res.status(429).json({ error: "rate_limited", message: "rate limit exceeded; retry in a few seconds" });
+      return;
+    }
+    const id = String(req.params.id ?? "");
+    try {
+      const att = store.readAttachment(botId, id);
+      store.audit(botId, "GET /attachments/:id", [att.message_id], "ok", att.attachment_id);
+      sendAttachmentResponse(res, att);
+    } catch (err) {
+      if (err instanceof RelayError) {
+        const auditStatus = err.code === "attachment_not_found" ? "forbidden" : "error";
+        store.audit(botId, "GET /attachments/:id", [], auditStatus, `${err.code}:${id}`);
+        res.status(relayErrorStatus(err.code)).json({ error: err.code, message: err.message });
+        return;
+      }
+      throw err;
+    }
   });
 
   // --- Self-service bot endpoints ---

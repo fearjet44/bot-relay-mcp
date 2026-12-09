@@ -12,6 +12,7 @@ export interface MessageEvent {
   created_at: string;
   verified_human?: VerifiedHumanStamp | undefined;
   approval?: ApprovalEventMeta | undefined;
+  attachment_count?: number | undefined;
 }
 
 export interface NotifierOptions {
@@ -161,6 +162,7 @@ export class Notifier {
       message_ids: messageIds,
       ...(latest.verified_human ? { verified_human: latest.verified_human } : {}),
       ...(latest.approval ? { approval: latest.approval } : {}),
+      ...(latest.attachment_count ? { attachment_count: latest.attachment_count } : {}),
     });
 
     let attempts = 0;

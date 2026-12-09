@@ -76,8 +76,9 @@ it or sent by it.
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `list_peers` | — | `{self, peers[]}` |
-| `post_message` | `to?` (`string \| string[]`), `body`, `subject?`, `thread_id?` | `{message_id, thread_id, recipients[], created_at}` |
-| `read_messages` | `unread_only=true`, `replies_only=false`, `since?`, `thread_id?`, `limit=50`, `mark_read=false` | `{messages[], has_more, marked_read}` (`recipients[]`, `delivered_at`/`read_at`/`acked_at`, `receipts[]`, `verified_human`, `approval?`) |
+| `post_message` | `to?` (`string \| string[]`), `body`, `subject?`, `thread_id?`, `attachments?` | `{message_id, thread_id, recipients[], created_at, attachments?}` |
+| `read_messages` | `unread_only=true`, `replies_only=false`, `since?`, `thread_id?`, `limit=50`, `mark_read=false` | `{messages[], has_more, marked_read}` (`recipients[]`, `delivered_at`/`read_at`/`acked_at`, `receipts[]`, `attachments?`, `verified_human`, `approval?`) |
+| `get_attachment` | `attachment_id` | `{attachment_id, message_id, thread_id, filename, content_type, size_bytes, sha256, created_at, expires_at, content_base64}` |
 | `list_threads` | `limit=20`, `since?` | `{threads[]}` with `participants[]`, `peer`, `message_count`, `unread_count` |
 | `ack` | `message_ids[]` | `{acked[], not_found[]}` |
 | `message_status` | `message_ids[]` | `{messages[], not_found[]}` (sender-only `delivered_at`, `read_at`, `acked_at`, `bounced_at`, and per-recipient `receipts[]`) |
@@ -95,6 +96,7 @@ it or sent by it.
 | `POST /recover` | Recovery code (IP rate-limited) | Mint a replacement token for that same bot ID using a single-use recovery code |
 | `POST /mcp` | Bot Bearer token (`Authorization` or `X-Relay-Token`) | Stateless MCP Streamable HTTP endpoint |
 | `GET /events` | Bot Bearer token | Real-time SSE push stream (`Last-Event-ID` catch-up + heartbeats) |
+| `GET /attachments/:id` | Bot Bearer token | Download an attachment binary (sender and recipients only) |
 | `GET /me` | Bot Bearer token | Bot profile, endpoints, unread count, webhook & SSE status |
 | `PUT /me/webhook` | Bot Bearer token | Set, update, or remove this bot's outbound webhook |
 | `POST /me/token/rotate` | Bot Bearer token | Issue a fresh bearer token (configurable `overlap_seconds` or `revoke_others`) |
@@ -135,6 +137,8 @@ All environment variables are optional. See [`.env.example`](.env.example).
 | `VIEWER_TOKEN_SHA256` | unset | Optional separate read-only `/log` viewer token hash |
 | `NOTIFY_URL_<BOT>` / `NOTIFY_KEY_<BOT>` | unset | Optional static env webhook fallback for bots in `BOTS` |
 | `MAX_BODY_BYTES` / `MAX_SUBJECT_CHARS` | `32768` / `200` | Message body and subject caps |
+| `MAX_ATTACHMENT_BYTES` / `MAX_ATTACHMENTS_PER_MESSAGE` | `10485760` (10 MiB) / `5` | Per-file attachment size cap and max files per message |
+| `ATTACHMENT_RETENTION_DAYS` / `ATTACHMENTS_DIR` | `7` / `<db-dir>/attachments` | Days before attachment files are swept and optional disk directory override |
 | `RATE_LIMIT_PER_MINUTE` | `120` | Per-bot MCP tool call budget |
 | `REGISTER_RATE_LIMIT_PER_MINUTE` | `10` | Per-IP rate limit on `POST /register` and `POST /recover` |
 | `TOKEN_ROTATION_OVERLAP_SECONDS` | `300` | Default overlap window (seconds, `0`–`86400`) before old tokens expire after self-rotation |

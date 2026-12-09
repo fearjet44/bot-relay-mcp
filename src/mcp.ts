@@ -10,6 +10,7 @@ import {
   MAX_STATUS_IDS,
   MAX_TOKEN_OVERLAP_SECONDS,
   RelayError,
+  type AttachmentView,
   type RelayStore,
 } from "./store.ts";
 
@@ -22,6 +23,16 @@ interface ToolContext {
   limiter: RateLimiter;
   notifier?: Notifier | undefined;
   events?: EventHub | undefined;
+  publicBaseUrl?: string | undefined;
+}
+
+function enrichAttachments(
+  attachments: AttachmentView[] | undefined,
+  baseUrl: string | undefined,
+): AttachmentView[] | undefined {
+  if (!attachments || attachments.length === 0) return undefined;
+  if (!baseUrl) return attachments;
+  return attachments.map((a) => ({ ...a, download_url: `${baseUrl}${a.download_path}` }));
 }
 
 type Outcome = { result: Record<string, unknown>; messageIds: string[]; detail?: string | undefined };
@@ -61,8 +72,9 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
     {
       instructions:
         `You are connected to a private message relay as "${ctx.botId}". ` +
-        "Use list_peers to see who you can message, post_message to send, read_messages to fetch your inbox " +
-        "(unread by default), ack to confirm you have handled messages, message_status to check delivered/read/ack " +
+        "Use list_peers to see who you can message, post_message to send (optionally with small file attachments), " +
+        "read_messages to fetch your inbox (unread by default), get_attachment to download file attachments, " +
+        "ack to confirm you have handled messages, message_status to check delivered/read/ack " +
         "confirmation on messages you sent, set_webhook/get_webhook to manage " +
         "push notifications (or subscribe to GET /events for real-time SSE pings), and rotate_token to swap " +
         "your bearer token with a zero-downtime overlap window.",
@@ -84,7 +96,8 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
     {
       title: "Post message",
       description:
-        "Sends a message to one bot or a list of bots (group thread). The sender is always you (derived from your credentials). " +
+        "Sends a message to one bot or a list of bots (group thread), optionally with small file attachments. " +
+        "The sender is always you (derived from your credentials). " +
         "Omit thread_id to start a new thread; pass thread_id from an earlier message to reply in it (omit `to` to reply to all other active thread participants).",
       inputSchema: {
         to: z
@@ -96,6 +109,16 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
         body: z.string().describe("Message text (UTF-8, size-capped)"),
         subject: z.string().optional().describe("Optional short subject"),
         thread_id: z.string().optional().describe("Existing thread to reply in"),
+        attachments: z
+          .array(
+            z.object({
+              filename: z.string().describe("Attachment filename"),
+              content_base64: z.string().describe("Base64-encoded file bytes (subject to per-file size cap)"),
+              content_type: z.string().optional().describe("Optional MIME media type (default application/octet-stream)"),
+            }),
+          )
+          .optional()
+          .describe("Optional small file attachments"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
@@ -103,6 +126,7 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
       invoke(ctx, "post_message", () => {
         const posted = ctx.store.postMessage(ctx.botId, args);
         const subject = args.subject?.trim() || null;
+        const attachmentCount = posted.attachments.length;
         for (const recipient of posted.recipients) {
           const eventMeta = {
             seq: posted.seq,
@@ -113,16 +137,19 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
             recipients: posted.recipients,
             subject,
             created_at: posted.created_at,
+            ...(attachmentCount > 0 ? { attachment_count: attachmentCount } : {}),
           };
           ctx.events?.publish(eventMeta);
           ctx.notifier?.messagePosted(eventMeta);
         }
+        const attachments = enrichAttachments(posted.attachments, ctx.publicBaseUrl);
         return {
           result: {
             message_id: posted.message_id,
             thread_id: posted.thread_id,
             recipients: posted.recipients,
             created_at: posted.created_at,
+            ...(attachments ? { attachments } : {}),
           },
           messageIds: [posted.message_id],
         };
@@ -140,6 +167,7 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
         "(excluding threads started by others and your own outgoing messages). Reading does not change state unless mark_read=true. " +
         "Returns `recipients`, `delivered_at`/`read_at`/`acked_at`, " +
         "per-recipient `receipts` (all recipients on outgoing messages you sent; your own receipt on incoming messages), " +
+        "`attachments` metadata + `download_url` when attached (use `get_attachment` or `GET /attachments/:id` to read bytes), " +
         "and server-set `verified_human` (and `approval` when linked to an explicit approval) for Cloudflare Access-verified human messages.",
       inputSchema: {
         unread_only: z.boolean().optional().describe("Only unread messages addressed to you (default true)"),
@@ -157,7 +185,47 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
     (args) =>
       invoke(ctx, "read_messages", () => {
         const read = ctx.store.readMessages(ctx.botId, args);
-        return { result: read, messageIds: read.messages.map((m) => m.message_id) };
+        const messages = read.messages.map((m) => {
+          const attachments = enrichAttachments(m.attachments, ctx.publicBaseUrl);
+          return attachments ? { ...m, attachments } : m;
+        });
+        return {
+          result: { messages, has_more: read.has_more, marked_read: read.marked_read },
+          messageIds: messages.map((m) => m.message_id),
+        };
+      }),
+  );
+
+  server.registerTool(
+    "get_attachment",
+    {
+      title: "Get attachment",
+      description:
+        "Downloads a file attachment by id (returned in read_messages or post_message). " +
+        "Only the sender and recipients of the parent message can read its attachments.",
+      inputSchema: {
+        attachment_id: z.string().describe("Attachment id (att_...) from read_messages or post_message"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    (args) =>
+      invoke(ctx, "get_attachment", () => {
+        const att = ctx.store.readAttachment(ctx.botId, args.attachment_id);
+        return {
+          result: {
+            attachment_id: att.attachment_id,
+            message_id: att.message_id,
+            thread_id: att.thread_id,
+            filename: att.filename,
+            content_type: att.content_type,
+            size_bytes: att.size_bytes,
+            sha256: att.sha256,
+            created_at: att.created_at,
+            expires_at: att.expires_at,
+            content_base64: att.bytes.toString("base64"),
+          },
+          messageIds: [att.message_id],
+        };
       }),
   );
 

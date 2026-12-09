@@ -1,5 +1,19 @@
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { unlinkSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import {
+  AttachmentError,
+  cleanupStaleTempFiles,
+  decodeBase64Strict,
+  DEFAULT_ATTACHMENT_RETENTION_DAYS,
+  DEFAULT_MAX_ATTACHMENT_BYTES,
+  DEFAULT_MAX_ATTACHMENTS_PER_MESSAGE,
+  deleteAttachmentFile,
+  readAttachmentFile,
+  sanitizeContentType,
+  sanitizeFilename,
+  writeAttachmentFile,
+} from "./attachments.ts";
 import { generateInviteCode, generateRecoveryCode, generateToken, sha256 } from "./auth.ts";
 import { ConfigError, normalizePublicUrl, type BotEntry, type HumanSeatConfig, type NotifyTarget } from "./config.ts";
 import { decryptSecret, encryptSecret } from "./crypto.ts";
@@ -25,6 +39,9 @@ export class RelayError extends Error {
 export interface StoreLimits {
   maxBodyBytes: number;
   maxSubjectChars: number;
+  maxAttachmentBytes?: number | undefined;
+  maxAttachmentsPerMessage?: number | undefined;
+  attachmentRetentionDays?: number | undefined;
 }
 
 export interface RelayStoreOptions {
@@ -34,6 +51,47 @@ export interface RelayStoreOptions {
   envNotify?: ReadonlyMap<string, NotifyTarget> | undefined;
   tokenOverlapSeconds?: number | undefined;
   humanSeat?: HumanSeatConfig | undefined;
+  attachmentsDir?: string | undefined;
+}
+
+export interface AttachmentInput {
+  filename: string;
+  content_base64: string;
+  content_type?: string | undefined;
+}
+
+export interface AttachmentView {
+  attachment_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  created_at: string;
+  expires_at: string;
+  expired: boolean;
+  deleted_at: string | null;
+  download_path: string;
+  download_url?: string | undefined;
+}
+
+export interface AttachmentData {
+  attachment_id: string;
+  message_id: string;
+  thread_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  created_at: string;
+  expires_at: string;
+  bytes: Buffer;
+}
+
+export interface AttachmentSweepResult {
+  deleted: number;
+  freed_bytes: number;
+  attachment_ids: string[];
+  message_ids: string[];
 }
 
 export interface HumanSeatInfo {
@@ -122,6 +180,7 @@ export interface MessageView {
   receipts: RecipientReceipt[];
   verified_human: VerifiedHumanStamp | null;
   approval?: ApprovalSummary | undefined;
+  attachments?: AttachmentView[] | undefined;
 }
 
 export interface MessageMeta {
@@ -135,6 +194,7 @@ export interface MessageMeta {
   created_at: string;
   verified_human?: VerifiedHumanStamp | undefined;
   approval?: ApprovalEventMeta | undefined;
+  attachment_count?: number | undefined;
 }
 
 export interface ThreadView {
@@ -178,6 +238,7 @@ export interface ViewerMessage {
   receipts: RecipientReceipt[];
   verified_human: VerifiedHumanStamp | null;
   approval?: ApprovalSummary | undefined;
+  attachments?: AttachmentView[] | undefined;
 }
 
 export interface WebhookInfo {
@@ -493,6 +554,10 @@ export class RelayStore {
   private readonly webhookPolicy: WebhookPolicy;
   private readonly defaultTokenOverlapSeconds: number;
   private readonly envHumanSeat: HumanSeatConfig | undefined;
+  private readonly attachmentsDir: string | undefined;
+  private readonly maxAttachmentBytes: number;
+  private readonly maxAttachmentsPerMessage: number;
+  private readonly attachmentRetentionDays: number;
   private readonly lastSeenCache = new Map<string, number>();
 
   constructor(
@@ -515,6 +580,9 @@ export class RelayStore {
     this.envBotIds = ids;
     this.envBotEntries = entries;
     this.limits = limits;
+    this.maxAttachmentBytes = limits.maxAttachmentBytes ?? DEFAULT_MAX_ATTACHMENT_BYTES;
+    this.maxAttachmentsPerMessage = limits.maxAttachmentsPerMessage ?? DEFAULT_MAX_ATTACHMENTS_PER_MESSAGE;
+    this.attachmentRetentionDays = limits.attachmentRetentionDays ?? DEFAULT_ATTACHMENT_RETENTION_DAYS;
     if (typeof optsOrNow === "function") {
       this.now = optsOrNow;
       this.encryptionKey = randomBytes(32);
@@ -522,6 +590,7 @@ export class RelayStore {
       this.envNotify = new Map();
       this.defaultTokenOverlapSeconds = DEFAULT_TOKEN_OVERLAP_SECONDS;
       this.envHumanSeat = undefined;
+      this.attachmentsDir = undefined;
     } else {
       this.now = optsOrNow?.now ?? (() => new Date());
       this.encryptionKey = optsOrNow?.encryptionKey ?? randomBytes(32);
@@ -532,6 +601,7 @@ export class RelayStore {
           ? parseOverlapSeconds(optsOrNow.tokenOverlapSeconds)
           : DEFAULT_TOKEN_OVERLAP_SECONDS;
       this.envHumanSeat = optsOrNow?.humanSeat;
+      this.attachmentsDir = optsOrNow?.attachmentsDir;
     }
   }
 
@@ -684,8 +754,14 @@ export class RelayStore {
 
   postMessage(
     me: string,
-    input: { to?: string | string[] | undefined; body: string; subject?: string | undefined; thread_id?: string | undefined },
-  ): { seq: number; message_id: string; thread_id: string; recipients: string[]; created_at: string } {
+    input: {
+      to?: string | string[] | undefined;
+      body: string;
+      subject?: string | undefined;
+      thread_id?: string | undefined;
+      attachments?: AttachmentInput[] | undefined;
+    },
+  ): { seq: number; message_id: string; thread_id: string; recipients: string[]; created_at: string; attachments: AttachmentView[] } {
     const posted = transaction(this.db, () => this.postMessageInTx(me, input, false, null));
     return {
       seq: posted.seq,
@@ -693,12 +769,19 @@ export class RelayStore {
       thread_id: posted.thread_id,
       recipients: posted.recipients,
       created_at: posted.created_at,
+      attachments: posted.attachments,
     };
   }
 
   postMessageAsHuman(
     humanId: string,
-    input: { to?: string | string[] | undefined; body: string; subject?: string | undefined; thread_id?: string | undefined },
+    input: {
+      to?: string | string[] | undefined;
+      body: string;
+      subject?: string | undefined;
+      thread_id?: string | undefined;
+      attachments?: AttachmentInput[] | undefined;
+    },
     verifiedIdentity?: { identity: string; via: "cloudflare-access" } | null,
   ): {
     seq: number;
@@ -708,6 +791,7 @@ export class RelayStore {
     created_at: string;
     joined_thread: boolean;
     verified_human: VerifiedHumanStamp | null;
+    attachments: AttachmentView[];
   } {
     return transaction(this.db, () => this.postMessageInTx(humanId, input, true, verifiedIdentity));
   }
@@ -889,9 +973,59 @@ export class RelayStore {
     return { seq: Number(inserted.lastInsertRowid), messageId };
   }
 
+  private prepareAttachments(raw: AttachmentInput[] | undefined): {
+    id: string;
+    filename: string;
+    contentType: string;
+    bytes: Buffer;
+    sizeBytes: number;
+    sha256: string;
+    storagePath: string;
+  }[] {
+    if (!raw || raw.length === 0) return [];
+    if (!this.attachmentsDir) {
+      throw new RelayError("attachments_disabled", "attachments storage is not configured");
+    }
+    if (raw.length > this.maxAttachmentsPerMessage) {
+      throw new RelayError(
+        "too_many_attachments",
+        `at most ${this.maxAttachmentsPerMessage} attachments per message`,
+      );
+    }
+    try {
+      return raw.map((item) => {
+        const filename = sanitizeFilename(item.filename);
+        const contentType = sanitizeContentType(item.content_type);
+        const bytes = decodeBase64Strict(item.content_base64, this.maxAttachmentBytes);
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        const id = `att_${randomUUID()}`;
+        return {
+          id,
+          filename,
+          contentType,
+          bytes,
+          sizeBytes: bytes.length,
+          sha256: digest,
+          storagePath: id,
+        };
+      });
+    } catch (err) {
+      if (err instanceof AttachmentError) {
+        throw new RelayError(err.code, err.message);
+      }
+      throw err;
+    }
+  }
+
   private postMessageInTx(
     me: string,
-    input: { to?: string | string[] | undefined; body: string; subject?: string | undefined; thread_id?: string | undefined },
+    input: {
+      to?: string | string[] | undefined;
+      body: string;
+      subject?: string | undefined;
+      thread_id?: string | undefined;
+      attachments?: AttachmentInput[] | undefined;
+    },
     allowJoinThread: boolean,
     verifiedIdentity?: { identity: string; via: "cloudflare-access" } | null,
   ): {
@@ -902,6 +1036,7 @@ export class RelayStore {
     created_at: string;
     joined_thread: boolean;
     verified_human: VerifiedHumanStamp | null;
+    attachments: AttachmentView[];
   } {
     const requested = normalizeRecipients(input.to, me);
     if (!input.thread_id) {
@@ -926,11 +1061,14 @@ export class RelayStore {
     if (subject !== null && subject.length > this.limits.maxSubjectChars) {
       throw new RelayError("subject_too_long", `subject exceeds ${this.limits.maxSubjectChars} characters`);
     }
+    const preparedAttachments = this.prepareAttachments(input.attachments);
 
     const createdAt = this.timestamp();
     let threadId: string;
     let recipients: string[];
     let joinedThread = false;
+    let newThreadToCreate: { id: string; subject: string | null; participants: string[] } | undefined;
+    let participantJoinToInsert: { threadId: string; participantId: string } | undefined;
     if (input.thread_id) {
       let thread: ThreadRow;
       let existingParticipants: string[];
@@ -948,9 +1086,7 @@ export class RelayStore {
               `thread ${thread.id} already has the maximum of ${MAX_THREAD_PARTICIPANTS} participants`,
             );
           }
-          this.db
-            .prepare("INSERT INTO thread_participants (thread_id, participant_id, joined_at) VALUES (?, ?, ?)")
-            .run(thread.id, me, createdAt);
+          participantJoinToInsert = { threadId: thread.id, participantId: me };
           joinedThread = true;
         }
       } else {
@@ -993,38 +1129,98 @@ export class RelayStore {
     } else {
       recipients = requested!;
       threadId = `thr_${randomUUID()}`;
-      this.db
-        .prepare(
-          `INSERT INTO threads (id, subject, created_by, created_at, last_message_at)
-           VALUES (?, ?, ?, ?, ?)`,
-        )
-        .run(threadId, subject, me, createdAt, createdAt);
-      const insertParticipant = this.db.prepare(
-        "INSERT INTO thread_participants (thread_id, participant_id, joined_at) VALUES (?, ?, ?)",
-      );
-      for (const participantId of [me, ...recipients].sort()) {
-        insertParticipant.run(threadId, participantId, createdAt);
-      }
+      newThreadToCreate = { id: threadId, subject, participants: [me, ...recipients].sort() };
     }
-    const stamp = buildVerifiedStamp(verifiedIdentity, createdAt);
-    const { seq, messageId } = this.insertMessageAndReceipts(
-      threadId,
-      me,
-      subject,
-      input.body,
-      stamp ? JSON.stringify(stamp) : null,
-      createdAt,
-      recipients,
-    );
-    return {
-      seq,
-      message_id: messageId,
-      thread_id: threadId,
-      recipients,
-      created_at: createdAt,
-      joined_thread: joinedThread,
-      verified_human: stamp,
-    };
+
+    const writtenPaths: string[] = [];
+    try {
+      if (newThreadToCreate) {
+        this.db
+          .prepare(
+            `INSERT INTO threads (id, subject, created_by, created_at, last_message_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .run(newThreadToCreate.id, newThreadToCreate.subject, me, createdAt, createdAt);
+        const insertParticipant = this.db.prepare(
+          "INSERT INTO thread_participants (thread_id, participant_id, joined_at) VALUES (?, ?, ?)",
+        );
+        for (const participantId of newThreadToCreate.participants) {
+          insertParticipant.run(newThreadToCreate.id, participantId, createdAt);
+        }
+      }
+      if (participantJoinToInsert) {
+        this.db
+          .prepare("INSERT INTO thread_participants (thread_id, participant_id, joined_at) VALUES (?, ?, ?)")
+          .run(participantJoinToInsert.threadId, participantJoinToInsert.participantId, createdAt);
+      }
+
+      const stamp = buildVerifiedStamp(verifiedIdentity, createdAt);
+      const { seq, messageId } = this.insertMessageAndReceipts(
+        threadId,
+        me,
+        subject,
+        input.body,
+        stamp ? JSON.stringify(stamp) : null,
+        createdAt,
+        recipients,
+      );
+
+      const attachmentViews: AttachmentView[] = [];
+      if (preparedAttachments.length > 0) {
+        const expiresAt = new Date(Date.parse(createdAt) + this.attachmentRetentionDays * 86_400_000).toISOString();
+        const insertAttachment = this.db.prepare(
+          `INSERT INTO attachments (id, message_id, filename, content_type, size_bytes, sha256, storage_path, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const att of preparedAttachments) {
+          const written = writeAttachmentFile(this.attachmentsDir!, att.storagePath, att.bytes);
+          writtenPaths.push(written);
+          insertAttachment.run(
+            att.id,
+            messageId,
+            att.filename,
+            att.contentType,
+            att.sizeBytes,
+            att.sha256,
+            att.storagePath,
+            createdAt,
+            expiresAt,
+          );
+          attachmentViews.push({
+            attachment_id: att.id,
+            filename: att.filename,
+            content_type: att.contentType,
+            size_bytes: att.sizeBytes,
+            sha256: att.sha256,
+            created_at: createdAt,
+            expires_at: expiresAt,
+            expired: false,
+            deleted_at: null,
+            download_path: `/attachments/${att.id}`,
+          });
+        }
+      }
+
+      return {
+        seq,
+        message_id: messageId,
+        thread_id: threadId,
+        recipients,
+        created_at: createdAt,
+        joined_thread: joinedThread,
+        verified_human: stamp,
+        attachments: attachmentViews,
+      };
+    } catch (err) {
+      for (const p of writtenPaths) {
+        try {
+          unlinkSync(p);
+        } catch {
+          // Best-effort cleanup of orphaned files on rollback.
+        }
+      }
+      throw err;
+    }
   }
 
   /**
@@ -1096,10 +1292,13 @@ export class RelayStore {
       const msgIds = page.map((r) => r.id);
       const receiptsMap = this.fetchReceiptsByMessageIds(msgIds);
       const approvalsMap = this.fetchApprovalsByApprovalMessageIds(msgIds);
+      const attachmentsMap = this.fetchAttachmentsByMessageIds(msgIds);
       const markedRead = this.advanceReceiptsOnRead(me, page, receiptsMap, Boolean(input.mark_read));
 
       return {
-        messages: page.map((row) => this.toView(me, row, receiptsMap.get(row.id) ?? [], approvalsMap.get(row.id), false)),
+        messages: page.map((row) =>
+          this.toView(me, row, receiptsMap.get(row.id) ?? [], approvalsMap.get(row.id), false, attachmentsMap.get(row.id)),
+        ),
         has_more: hasMore,
         marked_read: markedRead,
       };
@@ -1139,10 +1338,12 @@ export class RelayStore {
     const msgIds = rows.map((r) => r.id);
     const receiptsMap = this.fetchReceiptsByMessageIds(msgIds);
     const approvalsMap = this.fetchApprovalsByApprovalMessageIds(msgIds);
+    const attachmentCountsMap = this.fetchAttachmentCountsByMessageIds(msgIds);
     return rows.map((r) => {
       const recipients = (receiptsMap.get(r.id) ?? []).map((rc) => rc.bot_id);
       const stamp = parseVerifiedHuman(r.verified_human_json);
       const appr = approvalsMap.get(r.id);
+      const attCount = attachmentCountsMap.get(r.id) ?? 0;
       return {
         seq: Number(r.seq),
         message_id: r.id,
@@ -1162,6 +1363,7 @@ export class RelayStore {
               },
             }
           : {}),
+        ...(attCount > 0 ? { attachment_count: attCount } : {}),
       };
     });
   }
@@ -1317,6 +1519,7 @@ export class RelayStore {
       const msgIds = page.map((r) => r.id);
       const receiptsMap = this.fetchReceiptsByMessageIds(msgIds);
       const approvalsMap = this.fetchApprovalsByApprovalMessageIds(msgIds);
+      const attachmentsMap = this.fetchAttachmentsByMessageIds(msgIds);
       const markedRead = this.advanceReceiptsOnRead(humanId, page, receiptsMap, Boolean(input.mark_read));
 
       const countRow = this.db
@@ -1339,7 +1542,9 @@ export class RelayStore {
 
       return {
         thread,
-        messages: page.map((row) => this.toView(humanId, row, receiptsMap.get(row.id) ?? [], approvalsMap.get(row.id), true)),
+        messages: page.map((row) =>
+          this.toView(humanId, row, receiptsMap.get(row.id) ?? [], approvalsMap.get(row.id), true, attachmentsMap.get(row.id)),
+        ),
         approvals: this.listApprovals({ thread_id: threadId, limit: 200 }),
         has_more: hasMore,
         marked_read: markedRead,
@@ -2440,11 +2645,13 @@ export class RelayStore {
     const msgIds = rows.map((r) => r.id);
     const receiptsMap = this.fetchReceiptsByMessageIds(msgIds);
     const approvalsMap = this.fetchApprovalsByApprovalMessageIds(msgIds);
+    const attachmentsMap = this.fetchAttachmentsByMessageIds(msgIds);
     return rows.map((row) => {
       const rcpts = receiptsMap.get(row.id) ?? [];
       const recipients = rcpts.map((r) => r.bot_id);
       const summary = summarizeReceipts(rcpts);
       const approval = approvalsMap.get(row.id);
+      const attachments = attachmentsMap.get(row.id);
       return {
         message_id: row.id,
         thread_id: row.thread_id,
@@ -2461,6 +2668,7 @@ export class RelayStore {
         receipts: rcpts,
         verified_human: parseVerifiedHuman(row.verified_human_json),
         ...(approval ? { approval } : {}),
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
       };
     });
   }
@@ -2657,6 +2865,248 @@ export class RelayStore {
     return map;
   }
 
+  /** Reads attachment metadata + raw bytes strictly if `me` is the message sender or a recipient. */
+  readAttachment(me: string, attachmentId: string): AttachmentData {
+    const id = attachmentId.trim();
+    if (!id) throw new RelayError("attachment_not_found", "attachment not found");
+    const row = this.db
+      .prepare(
+        `SELECT a.id, a.message_id, m.thread_id, m.sender, a.filename, a.content_type,
+                a.size_bytes, a.sha256, a.storage_path, a.created_at, a.expires_at, a.deleted_at
+         FROM attachments a
+         JOIN messages m ON m.id = a.message_id
+         WHERE a.id = ?`,
+      )
+      .get(id) as
+      | {
+          id: string;
+          message_id: string;
+          thread_id: string;
+          sender: string;
+          filename: string;
+          content_type: string;
+          size_bytes: number;
+          sha256: string;
+          storage_path: string;
+          created_at: string;
+          expires_at: string;
+          deleted_at: string | null;
+        }
+      | undefined;
+    if (!row) {
+      throw new RelayError("attachment_not_found", "attachment not found");
+    }
+    // Check authorization before expiry so unauthorized callers never probe attachment existence/expiry.
+    const authorized =
+      row.sender === me ||
+      this.db.prepare("SELECT 1 FROM receipts WHERE message_id = ? AND bot_id = ?").get(row.message_id, me) !==
+        undefined;
+    if (!authorized) {
+      throw new RelayError("attachment_not_found", "attachment not found");
+    }
+    return this.loadAttachmentBytes(row);
+  }
+
+  /** Admin / Human Chat read of an attachment (bypasses bot-participant filtering). */
+  readAttachmentForAdmin(attachmentId: string): AttachmentData {
+    const id = attachmentId.trim();
+    if (!id) throw new RelayError("attachment_not_found", "attachment not found");
+    const row = this.db
+      .prepare(
+        `SELECT a.id, a.message_id, m.thread_id, m.sender, a.filename, a.content_type,
+                a.size_bytes, a.sha256, a.storage_path, a.created_at, a.expires_at, a.deleted_at
+         FROM attachments a
+         JOIN messages m ON m.id = a.message_id
+         WHERE a.id = ?`,
+      )
+      .get(id) as
+      | {
+          id: string;
+          message_id: string;
+          thread_id: string;
+          sender: string;
+          filename: string;
+          content_type: string;
+          size_bytes: number;
+          sha256: string;
+          storage_path: string;
+          created_at: string;
+          expires_at: string;
+          deleted_at: string | null;
+        }
+      | undefined;
+    if (!row) {
+      throw new RelayError("attachment_not_found", "attachment not found");
+    }
+    return this.loadAttachmentBytes(row);
+  }
+
+  private loadAttachmentBytes(row: {
+    id: string;
+    message_id: string;
+    thread_id: string;
+    filename: string;
+    content_type: string;
+    size_bytes: number;
+    sha256: string;
+    storage_path: string;
+    created_at: string;
+    expires_at: string;
+    deleted_at: string | null;
+  }): AttachmentData {
+    if (row.deleted_at !== null || row.expires_at <= this.timestamp()) {
+      throw new RelayError("attachment_expired", "attachment has expired and is no longer available");
+    }
+    if (!this.attachmentsDir) {
+      throw new RelayError("attachments_disabled", "attachments storage is not configured");
+    }
+    let bytes: Buffer | null;
+    try {
+      bytes = readAttachmentFile(this.attachmentsDir, row.storage_path);
+    } catch (err) {
+      if (err instanceof AttachmentError) {
+        throw new RelayError("attachment_corrupted", err.message);
+      }
+      throw err;
+    }
+    if (!bytes) {
+      throw new RelayError("attachment_expired", "attachment file is no longer available");
+    }
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    if (digest !== row.sha256) {
+      throw new RelayError("attachment_corrupted", "attachment integrity check failed");
+    }
+    return {
+      attachment_id: row.id,
+      message_id: row.message_id,
+      thread_id: row.thread_id,
+      filename: row.filename,
+      content_type: row.content_type,
+      size_bytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      created_at: row.created_at,
+      expires_at: row.expires_at,
+      bytes,
+    };
+  }
+
+  /** Deletes expired attachment files from disk, marks deleted_at in SQLite, and audits the sweep. */
+  sweepExpiredAttachments(): AttachmentSweepResult {
+    const now = this.timestamp();
+    const result = transaction(this.db, () => {
+      const expiredRows = this.db
+        .prepare(
+          `SELECT id, message_id, storage_path, size_bytes
+           FROM attachments
+           WHERE deleted_at IS NULL AND expires_at <= ?`,
+        )
+        .all(now) as unknown as { id: string; message_id: string; storage_path: string; size_bytes: number }[];
+      const update = this.db.prepare("UPDATE attachments SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL");
+      const attachmentIds: string[] = [];
+      const messageIdSet = new Set<string>();
+      let freedBytes = 0;
+      for (const row of expiredRows) {
+        const res = update.run(now, row.id);
+        if (Number(res.changes) === 0) continue;
+        attachmentIds.push(row.id);
+        messageIdSet.add(row.message_id);
+        if (this.attachmentsDir) {
+          try {
+            if (deleteAttachmentFile(this.attachmentsDir, row.storage_path)) {
+              freedBytes += Number(row.size_bytes);
+            }
+          } catch {
+            // Keep metadata deletion moving even if disk removal hit an invalid path.
+          }
+        }
+      }
+      const messageIds = [...messageIdSet];
+      if (attachmentIds.length > 0) {
+        this.audit(
+          null,
+          "system.attachment_sweep",
+          messageIds,
+          "ok",
+          `deleted=${attachmentIds.length},freed_bytes=${freedBytes}`,
+        );
+      }
+      return {
+        deleted: attachmentIds.length,
+        freed_bytes: freedBytes,
+        attachment_ids: attachmentIds,
+        message_ids: messageIds,
+      };
+    });
+    if (this.attachmentsDir) {
+      cleanupStaleTempFiles(this.attachmentsDir, 60 * 60 * 1000, Date.parse(now));
+    }
+    return result;
+  }
+
+  private fetchAttachmentsByMessageIds(ids: string[]): Map<string, AttachmentView[]> {
+    const map = new Map<string, AttachmentView[]>();
+    if (ids.length === 0) return map;
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT id, message_id, filename, content_type, size_bytes, sha256, created_at, expires_at, deleted_at
+         FROM attachments
+         WHERE message_id IN (${placeholders})
+         ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all(...ids) as unknown as {
+      id: string;
+      message_id: string;
+      filename: string;
+      content_type: string;
+      size_bytes: number;
+      sha256: string;
+      created_at: string;
+      expires_at: string;
+      deleted_at: string | null;
+    }[];
+    if (rows.length === 0) return map;
+    const now = this.timestamp();
+    for (const row of rows) {
+      let list = map.get(row.message_id);
+      if (!list) {
+        list = [];
+        map.set(row.message_id, list);
+      }
+      list.push({
+        attachment_id: row.id,
+        filename: row.filename,
+        content_type: row.content_type,
+        size_bytes: Number(row.size_bytes),
+        sha256: row.sha256,
+        created_at: row.created_at,
+        expires_at: row.expires_at,
+        expired: row.deleted_at !== null || row.expires_at <= now,
+        deleted_at: row.deleted_at,
+        download_path: `/attachments/${row.id}`,
+      });
+    }
+    return map;
+  }
+
+  private fetchAttachmentCountsByMessageIds(ids: string[]): Map<string, number> {
+    const map = new Map<string, number>();
+    if (ids.length === 0) return map;
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT message_id, COUNT(*) AS c
+         FROM attachments
+         WHERE message_id IN (${placeholders}) AND deleted_at IS NULL
+         GROUP BY message_id`,
+      )
+      .all(...ids) as unknown as { message_id: string; c: number }[];
+    for (const row of rows) {
+      map.set(row.message_id, Number(row.c));
+    }
+    return map;
+  }
+
   private getThreadParticipants(threadId: string): string[] {
     const rows = this.db
       .prepare("SELECT participant_id FROM thread_participants WHERE thread_id = ? ORDER BY participant_id ASC")
@@ -2685,6 +3135,7 @@ export class RelayStore {
     rcpts: RecipientReceipt[],
     approval?: ApprovalSummary,
     includeAllReceipts = false,
+    attachments?: AttachmentView[],
   ): MessageView {
     const recipients = rcpts.map((r) => r.bot_id);
     const myReceipt = rcpts.find((r) => r.bot_id === me);
@@ -2707,6 +3158,7 @@ export class RelayStore {
       receipts: includeAllReceipts || !isIncoming ? rcpts : [myReceipt],
       verified_human: parseVerifiedHuman(row.verified_human_json),
       ...(approval ? { approval } : {}),
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
     };
   }
 }

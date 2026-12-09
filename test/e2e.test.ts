@@ -43,12 +43,13 @@ describe("end-to-end over Streamable HTTP with the MCP SDK client", () => {
     await s.close();
   });
 
-  it("exposes the nine tools, none of which accepts a sender", async () => {
+  it("exposes the ten tools, none of which accepts a sender", async () => {
     const { tools } = await cos.listTools();
     assert.deepEqual(
       tools.map((t) => t.name).sort(),
       [
         "ack",
+        "get_attachment",
         "get_webhook",
         "list_peers",
         "list_threads",

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import express, { type NextFunction, type Request, type Response, Router } from "express";
+import { buildContentDisposition } from "./attachments.ts";
 import {
   ADMIN_COOKIE_NAME,
   authenticateAdmin,
@@ -14,7 +15,7 @@ import type { EventHub } from "./events.ts";
 import { SERVER_VERSION } from "./mcp.ts";
 import type { Notifier } from "./notify.ts";
 import { RateLimiter } from "./ratelimit.ts";
-import { RelayError, type MessageMeta, type RelayStore } from "./store.ts";
+import { RelayError, type AttachmentData, type AttachmentInput, type MessageMeta, type RelayStore } from "./store.ts";
 import { ADMIN_CSS, ADMIN_JS, renderAdminPage, renderLoginPage } from "./ui/admin.ts";
 import { renderLogPage } from "./viewer.ts";
 
@@ -65,16 +66,39 @@ export function relayErrorStatus(code: string): number {
     case "invite_not_found":
     case "thread_not_found":
     case "message_not_found":
+    case "attachment_not_found":
       return 404;
+    case "attachment_expired":
+      return 410;
+    case "attachment_too_large":
+    case "body_too_large":
+      return 413;
     case "bot_already_exists":
     case "managed_by_env":
     case "bot_revoked":
     case "reserved_human_seat":
     case "human_seat_not_configured":
       return 409;
+    case "attachment_corrupted":
+      return 500;
+    case "attachments_disabled":
+      return 503;
     default:
       return 400;
   }
+}
+
+export function sendAttachmentResponse(res: Response, att: AttachmentData): void {
+  res.set({
+    "Content-Type": att.content_type,
+    "Content-Length": String(att.size_bytes),
+    "Content-Disposition": buildContentDisposition(att.filename),
+    "X-Attachment-Sha256": att.sha256,
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  });
+  res.status(200).send(att.bytes);
 }
 
 function setSecurityHeaders(res: Response, allowAssets = false): void {
@@ -630,6 +654,24 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
   );
 
   router.get(
+    "/api/admin/attachments/:id",
+    requireAdminApi,
+    handleAdmin((req, res) => {
+      const id = String(req.params.id ?? "");
+      try {
+        const att = store.readAttachmentForAdmin(id);
+        store.audit(null, "admin.get_attachment", [att.message_id], "ok", att.attachment_id);
+        sendAttachmentResponse(res, att);
+      } catch (err) {
+        if (err instanceof RelayError) {
+          store.audit(null, "admin.get_attachment", [], "error", `${err.code}:${id}`);
+        }
+        throw err;
+      }
+    }),
+  );
+
+  router.get(
     "/api/admin/audit",
     requireAdminApi,
     handleAdmin((req, res) => {
@@ -704,7 +746,13 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
     next();
   };
 
-  const chatJsonBody = express.json({ limit: Math.max(256 * 1024, config.maxBodyBytes * 8) });
+  const chatJsonBody = express.json({
+    limit: Math.max(
+      256 * 1024,
+      config.maxBodyBytes * 8,
+      Math.ceil(config.maxAttachmentBytes * config.maxAttachmentsPerMessage * 1.4) + 256 * 1024,
+    ),
+  });
 
   const chatAuditDetail = (res: Response, extra?: string): string => {
     const auth = res.locals.humanAuth as HumanChatAuth;
@@ -829,6 +877,38 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
         res.status(400).json({ error: "invalid_thread_id", message: "thread_id must be a string" });
         return;
       }
+      let attachments: AttachmentInput[] | undefined;
+      if (raw.attachments !== undefined) {
+        if (!Array.isArray(raw.attachments)) {
+          res.status(400).json({ error: "invalid_attachment", message: "attachments must be an array" });
+          return;
+        }
+        const parsed: AttachmentInput[] = [];
+        for (const item of raw.attachments) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) {
+            res.status(400).json({ error: "invalid_attachment", message: "each attachment must be an object" });
+            return;
+          }
+          const rec = item as Record<string, unknown>;
+          if (typeof rec.filename !== "string" || typeof rec.content_base64 !== "string") {
+            res.status(400).json({
+              error: "invalid_attachment",
+              message: "each attachment requires string filename and content_base64",
+            });
+            return;
+          }
+          if (rec.content_type !== undefined && typeof rec.content_type !== "string") {
+            res.status(400).json({ error: "invalid_attachment", message: "attachment content_type must be a string" });
+            return;
+          }
+          parsed.push({
+            filename: rec.filename,
+            content_base64: rec.content_base64,
+            ...(rec.content_type !== undefined ? { content_type: rec.content_type } : {}),
+          });
+        }
+        attachments = parsed;
+      }
 
       const subject = raw.subject?.trim() || null;
       const verifiedIdentity =
@@ -840,6 +920,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
           body: raw.body,
           subject: raw.subject,
           thread_id: raw.thread_id,
+          ...(attachments ? { attachments } : {}),
         },
         verifiedIdentity,
       );
@@ -864,6 +945,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
         subject,
         created_at: posted.created_at,
         ...(posted.verified_human ? { verified_human: posted.verified_human } : {}),
+        ...(posted.attachments.length > 0 ? { attachment_count: posted.attachments.length } : {}),
       });
 
       res.status(201).json({
@@ -874,6 +956,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
         created_at: posted.created_at,
         joined_thread: posted.joined_thread,
         verified_human: posted.verified_human,
+        ...(posted.attachments.length > 0 ? { attachments: posted.attachments } : {}),
       });
     }),
   );
@@ -1000,6 +1083,26 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
       const acked = store.ack(seat.id, raw.message_ids as string[]);
       store.audit(seat.id, "human.ack", acked.acked, "ok", chatAuditDetail(res));
       res.json(acked);
+    }),
+  );
+
+  router.get(
+    "/api/chat/attachments/:id",
+    requireHumanChat,
+    handleAdmin((req, res) => {
+      const seat = requireConfiguredSeat(res);
+      if (!seat) return;
+      const id = String(req.params.id ?? "");
+      try {
+        const att = store.readAttachmentForAdmin(id);
+        store.audit(seat.id, "human.get_attachment", [att.message_id], "ok", chatAuditDetail(res, att.attachment_id));
+        sendAttachmentResponse(res, att);
+      } catch (err) {
+        if (err instanceof RelayError) {
+          store.audit(seat.id, "human.get_attachment", [], "error", chatAuditDetail(res, `${err.code}:${id}`));
+        }
+        throw err;
+      }
     }),
   );
 

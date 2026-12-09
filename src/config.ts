@@ -1,4 +1,13 @@
 import { createHash } from "node:crypto";
+import { dirname, join } from "node:path";
+import {
+  DEFAULT_ATTACHMENT_RETENTION_DAYS,
+  DEFAULT_MAX_ATTACHMENT_BYTES,
+  DEFAULT_MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_ATTACHMENT_RETENTION_DAYS,
+  MAX_CONFIGURABLE_ATTACHMENT_BYTES,
+  MAX_CONFIGURABLE_ATTACHMENTS_PER_MESSAGE,
+} from "./attachments.ts";
 import {
   DEFAULT_WEBHOOK_POLICY,
   validateWebhookSecret,
@@ -59,6 +68,10 @@ export interface Config {
   webhookPolicy: WebhookPolicy;
   maxBodyBytes: number;
   maxSubjectChars: number;
+  attachmentsDir: string | undefined;
+  maxAttachmentBytes: number;
+  maxAttachmentsPerMessage: number;
+  attachmentRetentionDays: number;
   rateLimitPerMinute: number;
   registerRateLimitPerMinute: number;
   tokenOverlapSeconds: number;
@@ -368,12 +381,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     };
   }
 
+  const dbPath = env.DB_PATH?.trim() || "/data/relay.db";
+  const attachmentsDir = env.ATTACHMENTS_DIR?.trim() || (dbPath === ":memory:" ? undefined : join(dirname(dbPath), "attachments"));
+
   return {
     host,
     port,
     adminHost,
     adminPort,
-    dbPath: env.DB_PATH?.trim() || "/data/relay.db",
+    dbPath,
     publicHostname,
     publicUrl,
     bots,
@@ -389,6 +405,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     webhookPolicy,
     maxBodyBytes: intFromEnv(env, "MAX_BODY_BYTES", 32 * 1024, 1, 1024 * 1024),
     maxSubjectChars: intFromEnv(env, "MAX_SUBJECT_CHARS", 200, 1, 2000),
+    attachmentsDir,
+    maxAttachmentBytes: intFromEnv(
+      env,
+      "MAX_ATTACHMENT_BYTES",
+      DEFAULT_MAX_ATTACHMENT_BYTES,
+      1,
+      MAX_CONFIGURABLE_ATTACHMENT_BYTES,
+    ),
+    maxAttachmentsPerMessage: intFromEnv(
+      env,
+      "MAX_ATTACHMENTS_PER_MESSAGE",
+      DEFAULT_MAX_ATTACHMENTS_PER_MESSAGE,
+      1,
+      MAX_CONFIGURABLE_ATTACHMENTS_PER_MESSAGE,
+    ),
+    attachmentRetentionDays: intFromEnv(
+      env,
+      "ATTACHMENT_RETENTION_DAYS",
+      DEFAULT_ATTACHMENT_RETENTION_DAYS,
+      1,
+      MAX_ATTACHMENT_RETENTION_DAYS,
+    ),
     rateLimitPerMinute: intFromEnv(env, "RATE_LIMIT_PER_MINUTE", 120, 1, 100_000),
     registerRateLimitPerMinute: intFromEnv(env, "REGISTER_RATE_LIMIT_PER_MINUTE", 10, 1, 1_000),
     tokenOverlapSeconds: intFromEnv(env, "TOKEN_ROTATION_OVERLAP_SECONDS", 300, 0, 86400),

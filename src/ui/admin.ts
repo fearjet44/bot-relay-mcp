@@ -771,6 +771,29 @@ export const ADMIN_JS = `(() => {
     return el("span", { class: "pill " + receiptClass(r), title: fmtReceiptTip(r) }, (labelPrefix ? labelPrefix + ": " : "") + st);
   }
 
+  function renderAttachmentRow(attachments, basePath) {
+    if (!attachments || !attachments.length) return null;
+    return el(
+      "div",
+      { style: "display:flex;gap:0.3rem;flex-wrap:wrap;margin-top:0.35rem" },
+      ...attachments.map((a) =>
+        a.expired
+          ? el("span", { class: "pill muted", title: "Expired " + fmtTime(a.expires_at) }, "📎 " + a.filename + " (" + a.size_bytes + " B · expired)")
+          : el(
+              "a",
+              {
+                class: "pill",
+                href: basePath + encodeURIComponent(a.attachment_id),
+                target: "_blank",
+                rel: "noopener",
+                title: a.content_type + " · sha256:" + a.sha256.slice(0, 12) + " · expires " + fmtTime(a.expires_at),
+              },
+              "📎 " + a.filename + " (" + a.size_bytes + " B)",
+            ),
+      ),
+    );
+  }
+
   function renderMessages() {
     const tbody = $("messages-body");
     if (!state.messages.length) {
@@ -796,6 +819,7 @@ export const ADMIN_JS = `(() => {
               : null,
             m.subject ? el("div", null, el("strong", null, m.subject)) : null,
             el("pre", { class: "msg-body" }, m.body.length > 1000 ? m.body.slice(0, 1000) + "… [truncated]" : m.body),
+            renderAttachmentRow(m.attachments, "/api/admin/attachments/"),
           ),
           el(
             "td",
@@ -1189,6 +1213,7 @@ export const ADMIN_JS = `(() => {
           ),
           m.subject ? el("div", { style: "font-weight:600;margin-bottom:0.25rem" }, m.subject) : null,
           el("pre", { class: "msg-body" }, m.body),
+          renderAttachmentRow(m.attachments, "/api/chat/attachments/"),
           rcpts.length || actionRow.length
             ? el("div", { class: "chat-bubble-receipts", style: "align-items:center" }, ...rcpts, ...actionRow)
             : null,

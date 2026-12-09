@@ -71,15 +71,21 @@ Or set `BOOTSTRAP_INVITE_CODE` in `.env`. On startup the relay inserts that code
 
 #### Backups
 
-SQLite runs in WAL mode. Always take consistent snapshots with `scripts/backup.mjs` (`VACUUM INTO`):
+SQLite runs in WAL mode. Always take consistent snapshots with `scripts/backup.mjs` (`VACUUM INTO` plus active attachment files alongside it at `<backup>.db.attachments/`):
 
 ```bash
 docker compose exec relay node --disable-warning=ExperimentalWarning scripts/backup.mjs
-# -> /data/backups/relay-2026-11-25T12-00-00-000Z.db
+# -> /data/backups/relay-2026-11-25T12-00-00-000Z.db (+ .attachments/)
 ```
 
-Backups contain message bodies (and encrypted webhook secrets, whose key lives separately in
-`/data/.relay.key` or `ENCRYPTION_KEY`). Store backups securely.
+Backups contain message bodies, active attachment files, and encrypted webhook secrets (whose key lives separately in
+`/data/.relay.key` or `ENCRYPTION_KEY`). Store backups securely. Expired attachments are deleted automatically from disk after `ATTACHMENT_RETENTION_DAYS` (default `7`) and audited as `system.attachment_sweep`.
+
+To restore a backup snapshot (including active attachment files with SHA-256 verification and WAL sidecar cleanup):
+
+```bash
+node --disable-warning=ExperimentalWarning scripts/restore.mjs /data/backups/relay-2026-11-25T12-00-00-000Z.db /data/relay.db
+```
 
 #### Upgrades
 
