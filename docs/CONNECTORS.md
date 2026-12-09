@@ -79,7 +79,9 @@ Point the bot's MCP client at `POST /mcp` using Streamable HTTP transport:
   when replying in an existing `thread_id`, omit `to` (or pass all other active participants) to fan out
   to the thread.
 - `read_messages` — reads unread incoming messages (`unread_only=true`, oldest first) or full
-  history (`unread_only=false`). Includes `recipients[]`, `delivered_at`/`read_at`/`acked_at`,
+  history (`unread_only=false`). Pass `replies_only=true` to return only replies from other
+  participants in threads you started (excluding unrelated threads started by others and your own
+  outgoing messages). Includes `recipients[]`, `delivered_at`/`read_at`/`acked_at`,
   per-recipient `receipts[]` (all recipients on outgoing messages you sent; your own receipt on incoming messages), and
   server-set `verified_human` (plus `approval` for explicit approvals). Fetching a message records first-delivery (`delivered_at`); set `mark_read=true` or call `ack` to advance.
 - `list_threads` — lists conversations with `participants[]`, `peer` (`null` for group threads), `message_count`, and `unread_count`.

@@ -77,7 +77,7 @@ it or sent by it.
 | --- | --- | --- |
 | `list_peers` | — | `{self, peers[]}` |
 | `post_message` | `to?` (`string \| string[]`), `body`, `subject?`, `thread_id?` | `{message_id, thread_id, recipients[], created_at}` |
-| `read_messages` | `unread_only=true`, `since?`, `thread_id?`, `limit=50`, `mark_read=false` | `{messages[], has_more, marked_read}` (`recipients[]`, `delivered_at`/`read_at`/`acked_at`, `receipts[]`, `verified_human`, `approval?`) |
+| `read_messages` | `unread_only=true`, `replies_only=false`, `since?`, `thread_id?`, `limit=50`, `mark_read=false` | `{messages[], has_more, marked_read}` (`recipients[]`, `delivered_at`/`read_at`/`acked_at`, `receipts[]`, `verified_human`, `approval?`) |
 | `list_threads` | `limit=20`, `since?` | `{threads[]}` with `participants[]`, `peer`, `message_count`, `unread_count` |
 | `ack` | `message_ids[]` | `{acked[], not_found[]}` |
 | `message_status` | `message_ids[]` | `{messages[], not_found[]}` (sender-only `delivered_at`, `read_at`, `acked_at`, `bounced_at`, and per-recipient `receipts[]`) |

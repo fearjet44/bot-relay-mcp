@@ -1029,6 +1029,8 @@ export class RelayStore {
 
   /**
    * - `unread_only` (default): messages addressed to `me` that are not yet read, oldest first.
+   * - `replies_only`: when true, restricts results to messages from other participants in threads created by `me`
+   *   (excluding threads started by others and excluding `me`'s own outgoing messages even when `unread_only=false`).
    * - otherwise with `since`: incoming and outgoing messages after `since`, oldest first.
    * - otherwise: the most recent `limit` incoming and outgoing messages, in chronological order.
    */
@@ -1036,6 +1038,7 @@ export class RelayStore {
     me: string,
     input: {
       unread_only?: boolean | undefined;
+      replies_only?: boolean | undefined;
       since?: string | undefined;
       thread_id?: string | undefined;
       limit?: number | undefined;
@@ -1043,6 +1046,7 @@ export class RelayStore {
     },
   ): { messages: MessageView[]; has_more: boolean; marked_read: number } {
     const unreadOnly = input.unread_only ?? true;
+    const repliesOnly = input.replies_only ?? false;
     const since = normalizeSince(input.since);
     const limit = clampLimit(input.limit, 50);
     if (input.thread_id) this.getThreadFor(me, input.thread_id);
@@ -1054,9 +1058,17 @@ export class RelayStore {
       fromClause = "FROM messages m JOIN receipts r ON r.message_id = m.id AND r.bot_id = ?";
       params.push(me);
       where.push("r.read_at IS NULL", "r.bounced_at IS NULL");
+    } else if (repliesOnly) {
+      fromClause = "FROM messages m JOIN receipts r ON r.message_id = m.id AND r.bot_id = ?";
+      params.push(me);
     } else {
       fromClause = "FROM messages m";
       where.push("(m.sender = ? OR EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.bot_id = ?))");
+      params.push(me, me);
+    }
+    if (repliesOnly) {
+      fromClause += " JOIN threads t ON t.id = m.thread_id";
+      where.push("t.created_by = ?", "m.sender != ?");
       params.push(me, me);
     }
     if (since) {
