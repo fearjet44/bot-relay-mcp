@@ -79,9 +79,28 @@ export interface ApprovalRecord {
 
 export interface RecipientReceipt {
   bot_id: string;
+  delivered_at: string | null;
   read_at: string | null;
   acked_at: string | null;
   bounced_at: string | null;
+}
+
+export interface MessageStatusView {
+  message_id: string;
+  thread_id: string;
+  to: string;
+  recipients: string[];
+  created_at: string;
+  delivered_at: string | null;
+  read_at: string | null;
+  acked_at: string | null;
+  bounced_at: string | null;
+  receipts: RecipientReceipt[];
+}
+
+export interface MessageStatusResult {
+  messages: MessageStatusView[];
+  not_found: string[];
 }
 
 export interface MessageView {
@@ -96,6 +115,7 @@ export interface MessageView {
   created_at: string;
   direction: "incoming" | "outgoing";
   /** Incoming: caller's receipt; outgoing: aggregate across non-bounced recipients (same as peer receipt in 1:1). */
+  delivered_at: string | null;
   read_at: string | null;
   acked_at: string | null;
   bounced_at: string | null;
@@ -151,6 +171,7 @@ export interface ViewerMessage {
   subject: string | null;
   body: string;
   created_at: string;
+  delivered_at: string | null;
   read_at: string | null;
   acked_at: string | null;
   bounced_at: string | null;
@@ -315,6 +336,7 @@ interface RecoveryCodeRow {
 
 export const MAX_READ_LIMIT = 200;
 export const MAX_ACK_IDS = 200;
+export const MAX_STATUS_IDS = 200;
 export const MAX_THREAD_PARTICIPANTS = 50;
 export const DEFAULT_TOKEN_OVERLAP_SECONDS = 300;
 export const MAX_TOKEN_OVERLAP_SECONDS = 86400;
@@ -357,17 +379,27 @@ function maxIsoTimestamp(values: (string | null)[]): string | null {
 }
 
 function summarizeReceipts(rcpts: RecipientReceipt[]): {
+  delivered_at: string | null;
   read_at: string | null;
   acked_at: string | null;
   bounced_at: string | null;
 } {
-  if (rcpts.length === 0) return { read_at: null, acked_at: null, bounced_at: null };
+  if (rcpts.length === 0) return { delivered_at: null, read_at: null, acked_at: null, bounced_at: null };
   if (rcpts.length === 1) {
-    return { read_at: rcpts[0]!.read_at, acked_at: rcpts[0]!.acked_at, bounced_at: rcpts[0]!.bounced_at };
+    return {
+      delivered_at: rcpts[0]!.delivered_at,
+      read_at: rcpts[0]!.read_at,
+      acked_at: rcpts[0]!.acked_at,
+      bounced_at: rcpts[0]!.bounced_at,
+    };
   }
   const allBounced = rcpts.every((r) => r.bounced_at !== null);
   const bouncedAt = allBounced ? maxIsoTimestamp(rcpts.map((r) => r.bounced_at)) : null;
   const active = rcpts.filter((r) => r.bounced_at === null);
+  const deliveredAt =
+    active.length > 0 && active.every((r) => r.delivered_at !== null)
+      ? maxIsoTimestamp(active.map((r) => r.delivered_at))
+      : null;
   const readAt =
     active.length > 0 && active.every((r) => r.read_at !== null)
       ? maxIsoTimestamp(active.map((r) => r.read_at))
@@ -376,7 +408,7 @@ function summarizeReceipts(rcpts: RecipientReceipt[]): {
     active.length > 0 && active.every((r) => r.acked_at !== null)
       ? maxIsoTimestamp(active.map((r) => r.acked_at))
       : null;
-  return { read_at: readAt, acked_at: ackedAt, bounced_at: bouncedAt };
+  return { delivered_at: deliveredAt, read_at: readAt, acked_at: ackedAt, bounced_at: bouncedAt };
 }
 
 function validateValidBotId(id: string): void {
@@ -1052,25 +1084,10 @@ export class RelayStore {
       const msgIds = page.map((r) => r.id);
       const receiptsMap = this.fetchReceiptsByMessageIds(msgIds);
       const approvalsMap = this.fetchApprovalsByApprovalMessageIds(msgIds);
+      const markedRead = this.advanceReceiptsOnRead(me, page, receiptsMap, Boolean(input.mark_read));
 
-      let markedRead = 0;
-      if (input.mark_read) {
-        const readAt = this.timestamp();
-        const mark = this.db.prepare(
-          "UPDATE receipts SET read_at = ? WHERE message_id = ? AND bot_id = ? AND read_at IS NULL AND bounced_at IS NULL",
-        );
-        for (const row of page) {
-          const rcpts = receiptsMap.get(row.id) ?? [];
-          const myReceipt = rcpts.find((r) => r.bot_id === me);
-          if (myReceipt && myReceipt.read_at === null && myReceipt.bounced_at === null) {
-            mark.run(readAt, row.id, me);
-            myReceipt.read_at = readAt;
-            markedRead++;
-          }
-        }
-      }
       return {
-        messages: page.map((row) => this.toView(me, row, receiptsMap.get(row.id) ?? [], approvalsMap.get(row.id))),
+        messages: page.map((row) => this.toView(me, row, receiptsMap.get(row.id) ?? [], approvalsMap.get(row.id), false)),
         has_more: hasMore,
         marked_read: markedRead,
       };
@@ -1288,23 +1305,7 @@ export class RelayStore {
       const msgIds = page.map((r) => r.id);
       const receiptsMap = this.fetchReceiptsByMessageIds(msgIds);
       const approvalsMap = this.fetchApprovalsByApprovalMessageIds(msgIds);
-
-      let markedRead = 0;
-      if (input.mark_read) {
-        const readAt = this.timestamp();
-        const mark = this.db.prepare(
-          "UPDATE receipts SET read_at = ? WHERE message_id = ? AND bot_id = ? AND read_at IS NULL AND bounced_at IS NULL",
-        );
-        for (const row of page) {
-          const rcpts = receiptsMap.get(row.id) ?? [];
-          const myReceipt = rcpts.find((r) => r.bot_id === humanId);
-          if (myReceipt && myReceipt.read_at === null && myReceipt.bounced_at === null) {
-            mark.run(readAt, row.id, humanId);
-            myReceipt.read_at = readAt;
-            markedRead++;
-          }
-        }
-      }
+      const markedRead = this.advanceReceiptsOnRead(humanId, page, receiptsMap, Boolean(input.mark_read));
 
       const countRow = this.db
         .prepare(`SELECT COUNT(*) AS c FROM messages m WHERE ${whereSql}`)
@@ -1326,7 +1327,7 @@ export class RelayStore {
 
       return {
         thread,
-        messages: page.map((row) => this.toView(humanId, row, receiptsMap.get(row.id) ?? [], approvalsMap.get(row.id))),
+        messages: page.map((row) => this.toView(humanId, row, receiptsMap.get(row.id) ?? [], approvalsMap.get(row.id), true)),
         approvals: this.listApprovals({ thread_id: threadId, limit: 200 }),
         has_more: hasMore,
         marked_read: markedRead,
@@ -1345,7 +1346,73 @@ export class RelayStore {
     return Number(row?.count ?? 0);
   }
 
-  /** Marks messages addressed to `me` as read and acknowledged. Idempotent. */
+  /** Records first-delivery timestamp for a recipient (`delivered_at`), never overwriting or marking bounced receipts. */
+  markDelivered(botId: string, messageIds: string[]): number {
+    const ids = [...new Set(messageIds.map((id) => id.trim()).filter(Boolean))];
+    if (ids.length === 0) return 0;
+    try {
+      return transaction(this.db, () => {
+        const at = this.timestamp();
+        const stmt = this.db.prepare(
+          "UPDATE receipts SET delivered_at = ? WHERE message_id = ? AND bot_id = ? AND delivered_at IS NULL AND bounced_at IS NULL",
+        );
+        let updated = 0;
+        for (const id of ids) {
+          updated += Number(stmt.run(at, id, botId).changes);
+        }
+        return updated;
+      });
+    } catch {
+      // Best-effort delivery tracking; never fail push handlers if DB is closing.
+      return 0;
+    }
+  }
+
+  /** Returns delivery/read/ack status strictly for messages sent by `me`. */
+  getMessageStatus(me: string, messageIds: string[]): MessageStatusResult {
+    const ids = [...new Set(messageIds)];
+    if (ids.length === 0) throw new RelayError("no_ids", "message_ids must not be empty");
+    if (ids.length > MAX_STATUS_IDS) {
+      throw new RelayError("too_many_ids", `at most ${MAX_STATUS_IDS} message_ids per call`);
+    }
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, created_at
+         FROM messages
+         WHERE sender = ? AND id IN (${placeholders})`,
+      )
+      .all(me, ...ids) as unknown as { id: string; thread_id: string; created_at: string }[];
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const receiptsMap = this.fetchReceiptsByMessageIds(rows.map((r) => r.id));
+    const messages: MessageStatusView[] = [];
+    const notFound: string[] = [];
+    for (const id of ids) {
+      const row = byId.get(id);
+      if (!row) {
+        notFound.push(id);
+        continue;
+      }
+      const rcpts = receiptsMap.get(row.id) ?? [];
+      const recipients = rcpts.map((r) => r.bot_id);
+      const summary = summarizeReceipts(rcpts);
+      messages.push({
+        message_id: row.id,
+        thread_id: row.thread_id,
+        to: recipients.join(", "),
+        recipients,
+        created_at: row.created_at,
+        delivered_at: summary.delivered_at,
+        read_at: summary.read_at,
+        acked_at: summary.acked_at,
+        bounced_at: summary.bounced_at,
+        receipts: rcpts,
+      });
+    }
+    return { messages, not_found: notFound };
+  }
+
+  /** Marks messages addressed to `me` as delivered, read, and acknowledged. Idempotent. */
   ack(me: string, messageIds: string[]): { acked: string[]; not_found: string[] } {
     const ids = [...new Set(messageIds)];
     if (ids.length === 0) throw new RelayError("no_ids", "message_ids must not be empty");
@@ -1353,13 +1420,16 @@ export class RelayStore {
     return transaction(this.db, () => {
       const at = this.timestamp();
       const update = this.db.prepare(
-        `UPDATE receipts SET read_at = COALESCE(read_at, ?), acked_at = COALESCE(acked_at, ?)
+        `UPDATE receipts
+         SET delivered_at = COALESCE(delivered_at, ?),
+             read_at = COALESCE(read_at, ?),
+             acked_at = COALESCE(acked_at, ?)
          WHERE message_id = ? AND bot_id = ? AND bounced_at IS NULL`,
       );
       const acked: string[] = [];
       const notFound: string[] = [];
       for (const id of ids) {
-        const result = update.run(at, at, id, me);
+        const result = update.run(at, at, at, id, me);
         (Number(result.changes) > 0 ? acked : notFound).push(id);
       }
       return { acked, not_found: notFound };
@@ -2372,6 +2442,7 @@ export class RelayStore {
         subject: row.subject,
         body: row.body,
         created_at: row.created_at,
+        delivered_at: summary.delivered_at,
         read_at: summary.read_at,
         acked_at: summary.acked_at,
         bounced_at: summary.bounced_at,
@@ -2488,13 +2559,47 @@ export class RelayStore {
     return map;
   }
 
+  private advanceReceiptsOnRead(
+    viewerId: string,
+    page: { id: string }[],
+    receiptsMap: Map<string, RecipientReceipt[]>,
+    markRead: boolean,
+  ): number {
+    if (page.length === 0) return 0;
+    const at = this.timestamp();
+    const markDelivered = this.db.prepare(
+      "UPDATE receipts SET delivered_at = ? WHERE message_id = ? AND bot_id = ? AND delivered_at IS NULL AND bounced_at IS NULL",
+    );
+    const markReadStmt = markRead
+      ? this.db.prepare(
+          "UPDATE receipts SET delivered_at = COALESCE(delivered_at, ?), read_at = ? WHERE message_id = ? AND bot_id = ? AND read_at IS NULL AND bounced_at IS NULL",
+        )
+      : undefined;
+    let markedRead = 0;
+    for (const row of page) {
+      const rcpts = receiptsMap.get(row.id) ?? [];
+      const myReceipt = rcpts.find((r) => r.bot_id === viewerId);
+      if (!myReceipt || myReceipt.bounced_at !== null) continue;
+      if (markReadStmt && myReceipt.read_at === null) {
+        markReadStmt.run(at, at, row.id, viewerId);
+        myReceipt.delivered_at ??= at;
+        myReceipt.read_at = at;
+        markedRead++;
+      } else if (myReceipt.delivered_at === null) {
+        markDelivered.run(at, row.id, viewerId);
+        myReceipt.delivered_at = at;
+      }
+    }
+    return markedRead;
+  }
+
   private fetchReceiptsByMessageIds(ids: string[]): Map<string, RecipientReceipt[]> {
     const map = new Map<string, RecipientReceipt[]>();
     if (ids.length === 0) return map;
     const placeholders = ids.map(() => "?").join(", ");
     const rows = this.db
       .prepare(
-        `SELECT message_id, bot_id, read_at, acked_at, bounced_at
+        `SELECT message_id, bot_id, delivered_at, read_at, acked_at, bounced_at
          FROM receipts
          WHERE message_id IN (${placeholders})
          ORDER BY bot_id ASC`,
@@ -2508,6 +2613,7 @@ export class RelayStore {
       }
       list.push({
         bot_id: row.bot_id,
+        delivered_at: row.delivered_at,
         read_at: row.read_at,
         acked_at: row.acked_at,
         bounced_at: row.bounced_at,
@@ -2566,6 +2672,7 @@ export class RelayStore {
     row: MessageRow,
     rcpts: RecipientReceipt[],
     approval?: ApprovalSummary,
+    includeAllReceipts = false,
   ): MessageView {
     const recipients = rcpts.map((r) => r.bot_id);
     const myReceipt = rcpts.find((r) => r.bot_id === me);
@@ -2581,10 +2688,11 @@ export class RelayStore {
       body: row.body,
       created_at: row.created_at,
       direction: isIncoming ? "incoming" : "outgoing",
+      delivered_at: receiptState.delivered_at,
       read_at: receiptState.read_at,
       acked_at: receiptState.acked_at,
       bounced_at: receiptState.bounced_at,
-      receipts: rcpts,
+      receipts: includeAllReceipts || !isIncoming ? rcpts : [myReceipt],
       verified_human: parseVerifiedHuman(row.verified_human_json),
       ...(approval ? { approval } : {}),
     };

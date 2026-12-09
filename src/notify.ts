@@ -173,6 +173,9 @@ export class Notifier {
       await new Promise((resolve) => setTimeout(resolve, delay).unref());
     }
 
+    if (result.ok) {
+      this.store.markDelivered(to, messageIds);
+    }
     const status = result.ok ? "delivered" : "failed";
     const detail = `${result.detail} attempts=${attempts}`;
     if (this.log) console.log(`notify bot=${to} ${status} ${detail} messages=${messageIds.length}`);

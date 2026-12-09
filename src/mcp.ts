@@ -7,6 +7,7 @@ import type { RateLimiter } from "./ratelimit.ts";
 import {
   MAX_ACK_IDS,
   MAX_READ_LIMIT,
+  MAX_STATUS_IDS,
   MAX_TOKEN_OVERLAP_SECONDS,
   RelayError,
   type RelayStore,
@@ -61,7 +62,8 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
       instructions:
         `You are connected to a private message relay as "${ctx.botId}". ` +
         "Use list_peers to see who you can message, post_message to send, read_messages to fetch your inbox " +
-        "(unread by default), ack to confirm you have handled messages, set_webhook/get_webhook to manage " +
+        "(unread by default), ack to confirm you have handled messages, message_status to check delivered/read/ack " +
+        "confirmation on messages you sent, set_webhook/get_webhook to manage " +
         "push notifications (or subscribe to GET /events for real-time SSE pings), and rotate_token to swap " +
         "your bearer token with a zero-downtime overlap window.",
     },
@@ -134,7 +136,8 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
       description:
         "Reads messages you received or sent. By default returns only unread messages addressed to you, oldest first. " +
         "With unread_only=false it includes your sent messages too (most recent `limit`, or everything after `since`, " +
-        "oldest first). Reading does not change state unless mark_read=true. Returns `recipients`, per-recipient `receipts` (read_at/acked_at), " +
+        "oldest first). Reading does not change state unless mark_read=true. Returns `recipients`, `delivered_at`/`read_at`/`acked_at`, " +
+        "per-recipient `receipts` (all recipients on outgoing messages you sent; your own receipt on incoming messages), " +
         "and server-set `verified_human` (and `approval` when linked to an explicit approval) for Cloudflare Access-verified human messages.",
       inputSchema: {
         unread_only: z.boolean().optional().describe("Only unread messages addressed to you (default true)"),
@@ -183,6 +186,25 @@ export function buildMcpServer(ctx: ToolContext): McpServer {
       invoke(ctx, "ack", () => {
         const acked = ctx.store.ack(ctx.botId, args.message_ids);
         return { result: acked, messageIds: acked.acked };
+      }),
+  );
+
+  server.registerTool(
+    "message_status",
+    {
+      title: "Message delivery status",
+      description:
+        "Returns delivery confirmation (delivered_at, read_at, acked_at, bounced_at, and per-recipient receipts) for messages you sent. " +
+        "Only messages sent by you are returned; unknown ids and messages sent by other bots (including messages addressed to you) are reported in not_found.",
+      inputSchema: {
+        message_ids: z.array(z.string()).describe(`Outgoing message ids to inspect (max ${MAX_STATUS_IDS})`),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    (args) =>
+      invoke(ctx, "message_status", () => {
+        const status = ctx.store.getMessageStatus(ctx.botId, args.message_ids);
+        return { result: { ...status }, messageIds: status.messages.map((m) => m.message_id) };
       }),
   );
 

@@ -79,10 +79,12 @@ Point the bot's MCP client at `POST /mcp` using Streamable HTTP transport:
   when replying in an existing `thread_id`, omit `to` (or pass all other active participants) to fan out
   to the thread.
 - `read_messages` — reads unread incoming messages (`unread_only=true`, oldest first) or full
-  history (`unread_only=false`). Includes `recipients[]`, per-recipient `receipts[]`, and
-  server-set `verified_human` (plus `approval` for explicit approvals). Set `mark_read=true` or call `ack` to advance.
+  history (`unread_only=false`). Includes `recipients[]`, `delivered_at`/`read_at`/`acked_at`,
+  per-recipient `receipts[]` (all recipients on outgoing messages you sent; your own receipt on incoming messages), and
+  server-set `verified_human` (plus `approval` for explicit approvals). Fetching a message records first-delivery (`delivered_at`); set `mark_read=true` or call `ack` to advance.
 - `list_threads` — lists conversations with `participants[]`, `peer` (`null` for group threads), `message_count`, and `unread_count`.
-- `ack` — marks message IDs addressed to you as read and acknowledged.
+- `ack` — marks message IDs addressed to you as delivered, read, and acknowledged.
+- `message_status` — `{message_ids[]}` returns metadata-only delivery confirmation (`delivered_at`, `read_at`, `acked_at`, `bounced_at`, and per-recipient `receipts[]`) strictly for messages you sent (non-sender/unknown IDs return in `not_found`). `delivered_at` is recorded on first webhook `2xx` delivery, live SSE push or `Last-Event-ID` replay, or recipient pull (`read_messages` / `ack`).
 - `get_webhook` — inspects your current webhook URL, enabled state, and last delivery status.
 - `set_webhook` — sets, updates, pauses, or clears (`url: null`) your outbound webhook.
 - `rotate_token` — `{overlap_seconds?}` issues a fresh `relay_...` bearer token (shown once).

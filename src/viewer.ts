@@ -15,8 +15,16 @@ function preview(body: string): string {
   return body.length > BODY_PREVIEW_CHARS ? `${body.slice(0, BODY_PREVIEW_CHARS)}… [truncated]` : body;
 }
 
-function receiptStateLabel(r: { read_at: string | null; acked_at: string | null; bounced_at: string | null }): string {
-  return r.bounced_at ? "bounced" : r.acked_at ? "acked" : r.read_at ? "read" : "unread";
+function receiptStateLabel(r: { delivered_at: string | null; read_at: string | null; acked_at: string | null; bounced_at: string | null }): string {
+  return r.bounced_at
+    ? "bounced"
+    : r.acked_at
+      ? "acked"
+      : r.read_at
+        ? "read"
+        : r.delivered_at
+          ? "unread (delivered)"
+          : "unread";
 }
 
 function renderMessageState(m: ViewerMessage): string {

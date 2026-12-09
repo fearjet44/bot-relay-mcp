@@ -171,7 +171,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 6);
+        assert.equal(ver.user_version, 7);
         const msg = upgraded.prepare("SELECT body FROM messages WHERE id = 'msg_1'").get() as { body: string };
         assert.equal(msg.body, "hello");
         // v2 + v3 + v4 + v5 tables & columns exist
@@ -233,7 +233,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 6);
+        assert.equal(ver.user_version, 7);
         const tokenCols = upgraded.prepare("PRAGMA table_info(bot_tokens)").all() as { name: string }[];
         assert.ok(tokenCols.some((c) => c.name === "expires_at"), "bot_tokens.expires_at column should be added");
         const botCols = upgraded.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
@@ -296,7 +296,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 6);
+        assert.equal(ver.user_version, 7);
         const botCols = upgraded.prepare("PRAGMA table_info(bots)").all() as { name: string }[];
         assert.ok(botCols.some((c) => c.name === "webhook_consecutive_failures"));
         const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string; pk: number }[];
@@ -369,7 +369,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 6);
+        assert.equal(ver.user_version, 7);
 
         const store = new RelayStore(upgraded, [], { maxBodyBytes: 65536, maxSubjectChars: 200 });
 
@@ -449,7 +449,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       const upgraded = openDatabase(dbPath);
       try {
         const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
-        assert.equal(ver.user_version, 6);
+        assert.equal(ver.user_version, 7);
         assert.ok(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='approvals'").get());
 
         const store = new RelayStore(upgraded, [], { maxBodyBytes: 65536, maxSubjectChars: 200 }, {
@@ -472,6 +472,63 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
         assert.equal(botInbox.messages.length, 1);
         assert.equal(botInbox.messages[0]!.verified_human?.identity, "justin@example.com");
         assert.equal(botInbox.messages[0]!.approval?.request_id, "req-v5-migrated");
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("migrates a v6 SQLite database cleanly to v7 with delivered_at column and historical backfill", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bot-relay-migrate-v6-"));
+    const dbPath = join(dir, "relay.db");
+    try {
+      const v6 = new DatabaseSync(dbPath);
+      v6.exec(`
+        CREATE TABLE threads (id TEXT PRIMARY KEY, subject TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL, last_message_at TEXT NOT NULL);
+        CREATE TABLE thread_participants (thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, participant_id TEXT NOT NULL, joined_at TEXT NOT NULL, PRIMARY KEY (thread_id, participant_id));
+        CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, thread_id TEXT NOT NULL REFERENCES threads(id), sender TEXT NOT NULL, subject TEXT, body TEXT NOT NULL, verified_human_json TEXT, created_at TEXT NOT NULL);
+        CREATE TABLE approvals (id TEXT PRIMARY KEY, target_message_id TEXT NOT NULL REFERENCES messages(id), thread_id TEXT NOT NULL REFERENCES threads(id), request_id TEXT, approval_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id), approver_seat_id TEXT NOT NULL, note TEXT, verified_human_json TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE receipts (message_id TEXT NOT NULL REFERENCES messages(id), bot_id TEXT NOT NULL, read_at TEXT, acked_at TEXT, bounced_at TEXT, PRIMARY KEY (message_id, bot_id));
+        CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, bot_id TEXT, tool TEXT NOT NULL, message_ids TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL, detail TEXT);
+        CREATE TABLE bots (id TEXT PRIMARY KEY, display_name TEXT, created_at TEXT NOT NULL, last_seen_at TEXT, revoked_at TEXT, webhook_url TEXT, webhook_secret_enc TEXT, webhook_enabled INTEGER NOT NULL DEFAULT 1, webhook_last_status TEXT, webhook_last_at TEXT, webhook_consecutive_failures INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE bot_tokens (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, label TEXT, created_at TEXT NOT NULL, expires_at TEXT, revoked_at TEXT, last_used_at TEXT);
+        CREATE TABLE recovery_codes (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, code_hash TEXT NOT NULL UNIQUE, code_prefix TEXT NOT NULL, created_at TEXT NOT NULL, used_at TEXT, revoked_at TEXT);
+        CREATE TABLE invite_codes (id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, code_prefix TEXT NOT NULL, bot_id TEXT, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, expires_at TEXT, created_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT);
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+        INSERT INTO bots (id, display_name, created_at) VALUES ('bot-a', 'Bot A', '2026-01-01T00:00:00Z');
+        INSERT INTO bots (id, display_name, created_at) VALUES ('bot-b', 'Bot B', '2026-01-01T00:00:00Z');
+        INSERT INTO threads VALUES ('thr_v6', 'Migrated v6', 'bot-a', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO thread_participants VALUES ('thr_v6', 'bot-a', '2026-01-01T00:00:00Z');
+        INSERT INTO thread_participants VALUES ('thr_v6', 'bot-b', '2026-01-01T00:00:00Z');
+        INSERT INTO messages (id, thread_id, sender, subject, body, created_at) VALUES ('msg_read', 'thr_v6', 'bot-a', NULL, 'read msg', '2026-01-01T00:01:00Z');
+        INSERT INTO messages (id, thread_id, sender, subject, body, created_at) VALUES ('msg_acked_only', 'thr_v6', 'bot-a', NULL, 'acked msg', '2026-01-01T00:02:00Z');
+        INSERT INTO messages (id, thread_id, sender, subject, body, created_at) VALUES ('msg_unread', 'thr_v6', 'bot-a', NULL, 'unread msg', '2026-01-01T00:03:00Z');
+        INSERT INTO messages (id, thread_id, sender, subject, body, created_at) VALUES ('msg_bounced', 'thr_v6', 'bot-a', NULL, 'bounced msg', '2026-01-01T00:04:00Z');
+        INSERT INTO receipts VALUES ('msg_read', 'bot-b', '2026-01-01T00:01:30Z', NULL, NULL);
+        INSERT INTO receipts VALUES ('msg_acked_only', 'bot-b', NULL, '2026-01-01T00:02:30Z', NULL);
+        INSERT INTO receipts VALUES ('msg_unread', 'bot-b', NULL, NULL, NULL);
+        INSERT INTO receipts VALUES ('msg_bounced', 'bot-b', NULL, NULL, '2026-01-01T00:04:30Z');
+        PRAGMA user_version = 6;
+      `);
+      v6.close();
+
+      const upgraded = openDatabase(dbPath);
+      try {
+        const ver = upgraded.prepare("PRAGMA user_version").get() as { user_version: number };
+        assert.equal(ver.user_version, 7);
+        const receiptCols = upgraded.prepare("PRAGMA table_info(receipts)").all() as { name: string }[];
+        assert.ok(receiptCols.some((c) => c.name === "delivered_at"));
+
+        const store = new RelayStore(upgraded, [], { maxBodyBytes: 65536, maxSubjectChars: 200 });
+        const status = store.getMessageStatus("bot-a", ["msg_read", "msg_acked_only", "msg_unread", "msg_bounced"]);
+        assert.equal(status.not_found.length, 0);
+        assert.equal(status.messages[0]!.delivered_at, "2026-01-01T00:01:30Z");
+        assert.equal(status.messages[1]!.delivered_at, "2026-01-01T00:02:30Z");
+        assert.equal(status.messages[2]!.delivered_at, null);
+        assert.equal(status.messages[3]!.delivered_at, null);
+        assert.equal(status.messages[3]!.bounced_at, "2026-01-01T00:04:30Z");
       } finally {
         upgraded.close();
       }

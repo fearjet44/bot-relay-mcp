@@ -68,8 +68,14 @@ export class EventHub {
 
     if (lastEventId !== undefined && Number.isInteger(lastEventId) && lastEventId >= 0) {
       const missed = this.store.unreadMessagesAfterSeq(botId, lastEventId);
+      const deliveredIds: string[] = [];
       for (const msg of missed) {
-        this.safeWrite(botId, res, formatMessageFrame(msg));
+        if (this.safeWrite(botId, res, formatMessageFrame(msg))) {
+          deliveredIds.push(msg.message_id);
+        }
+      }
+      if (deliveredIds.length > 0) {
+        this.store.markDelivered(botId, deliveredIds);
       }
     }
   }
@@ -78,8 +84,12 @@ export class EventHub {
     const set = this.clients.get(event.to);
     if (!set || set.size === 0) return;
     const frame = formatMessageFrame(event);
+    let delivered = false;
     for (const res of [...set]) {
-      this.safeWrite(event.to, res, frame);
+      if (this.safeWrite(event.to, res, frame)) delivered = true;
+    }
+    if (delivered) {
+      this.store.markDelivered(event.to, [event.message_id]);
     }
   }
 
@@ -126,13 +136,14 @@ export class EventHub {
     }
   }
 
-  private safeWrite(botId: string, res: Response, chunk: string): void {
+  private safeWrite(botId: string, res: Response, chunk: string): boolean {
     if (res.writableEnded || res.destroyed) {
       this.removeClient(botId, res);
-      return;
+      return false;
     }
     try {
       res.write(chunk);
+      return true;
     } catch {
       this.removeClient(botId, res);
       try {
@@ -140,6 +151,7 @@ export class EventHub {
       } catch {
         // Ignore.
       }
+      return false;
     }
   }
 

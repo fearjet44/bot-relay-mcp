@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS threads (
@@ -50,11 +50,12 @@ CREATE INDEX IF NOT EXISTS approvals_thread ON approvals(thread_id, created_at);
 CREATE INDEX IF NOT EXISTS approvals_request ON approvals(request_id) WHERE request_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS receipts (
-  message_id TEXT NOT NULL REFERENCES messages(id),
-  bot_id     TEXT NOT NULL,
-  read_at    TEXT,
-  acked_at   TEXT,
-  bounced_at TEXT,
+  message_id   TEXT NOT NULL REFERENCES messages(id),
+  bot_id       TEXT NOT NULL,
+  delivered_at TEXT,
+  read_at      TEXT,
+  acked_at     TEXT,
+  bounced_at   TEXT,
   PRIMARY KEY (message_id, bot_id)
 );
 
@@ -182,20 +183,22 @@ export function openDatabase(path: string): DatabaseSync {
     const msgCols = db.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
     const hasCompositePk = receiptCols.some((c) => c.name === "bot_id" && Number(c.pk) > 0);
     const hasBouncedAt = receiptCols.some((c) => c.name === "bounced_at");
+    const hasDeliveredAt = receiptCols.some((c) => c.name === "delivered_at");
     const msgHasRecipient = msgCols.some((c) => c.name === "recipient");
 
     if (!hasCompositePk) {
       db.exec(`
         CREATE TABLE receipts_v5 (
-          message_id TEXT NOT NULL REFERENCES messages(id),
-          bot_id     TEXT NOT NULL,
-          read_at    TEXT,
-          acked_at   TEXT,
-          bounced_at TEXT,
+          message_id   TEXT NOT NULL REFERENCES messages(id),
+          bot_id       TEXT NOT NULL,
+          delivered_at TEXT,
+          read_at      TEXT,
+          acked_at     TEXT,
+          bounced_at   TEXT,
           PRIMARY KEY (message_id, bot_id)
         );
-        INSERT INTO receipts_v5 (message_id, bot_id, read_at, acked_at, bounced_at)
-        SELECT message_id, bot_id, read_at, acked_at, ${hasBouncedAt ? "bounced_at" : "NULL"} FROM receipts;
+        INSERT INTO receipts_v5 (message_id, bot_id, delivered_at, read_at, acked_at, bounced_at)
+        SELECT message_id, bot_id, COALESCE(read_at, acked_at), read_at, acked_at, ${hasBouncedAt ? "bounced_at" : "NULL"} FROM receipts;
       `);
       if (msgHasRecipient) {
         db.exec(`
@@ -204,8 +207,18 @@ export function openDatabase(path: string): DatabaseSync {
         `);
       }
       db.exec("DROP TABLE receipts; ALTER TABLE receipts_v5 RENAME TO receipts;");
-    } else if (!hasBouncedAt) {
-      db.exec("ALTER TABLE receipts ADD COLUMN bounced_at TEXT;");
+    } else {
+      if (!hasBouncedAt) {
+        db.exec("ALTER TABLE receipts ADD COLUMN bounced_at TEXT;");
+      }
+      if (!hasDeliveredAt) {
+        db.exec(`
+          ALTER TABLE receipts ADD COLUMN delivered_at TEXT;
+          UPDATE receipts
+          SET delivered_at = COALESCE(read_at, acked_at)
+          WHERE delivered_at IS NULL AND (read_at IS NOT NULL OR acked_at IS NOT NULL);
+        `);
+      }
     }
 
     if (msgHasRecipient) {

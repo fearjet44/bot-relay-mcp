@@ -749,6 +749,28 @@ export const ADMIN_JS = `(() => {
     );
   }
 
+  function receiptStatus(r) {
+    return r.bounced_at ? "bounced" : r.acked_at ? "acked" : r.read_at ? "read" : r.delivered_at ? "delivered" : "unread";
+  }
+
+  function receiptClass(r) {
+    return r.bounced_at ? "bad" : r.acked_at ? "ok" : r.read_at ? "warn" : "";
+  }
+
+  function fmtReceiptTip(r) {
+    const parts = [];
+    if (r.delivered_at) parts.push("Delivered: " + fmtTime(r.delivered_at));
+    if (r.read_at) parts.push("Read: " + fmtTime(r.read_at));
+    if (r.acked_at) parts.push("Acked: " + fmtTime(r.acked_at));
+    if (r.bounced_at) parts.push("Bounced: " + fmtTime(r.bounced_at));
+    return parts.join(" · ") || "Not delivered yet";
+  }
+
+  function renderReceiptPill(r, labelPrefix) {
+    const st = receiptStatus(r);
+    return el("span", { class: "pill " + receiptClass(r), title: fmtReceiptTip(r) }, (labelPrefix ? labelPrefix + ": " : "") + st);
+  }
+
   function renderMessages() {
     const tbody = $("messages-body");
     if (!state.messages.length) {
@@ -782,17 +804,9 @@ export const ADMIN_JS = `(() => {
               ? el(
                   "div",
                   { style: "display:flex;gap:0.3rem;flex-wrap:wrap" },
-                  ...m.receipts.map((r) => {
-                    const st = r.bounced_at ? "bounced" : r.acked_at ? "acked" : r.read_at ? "read" : "unread";
-                    const cls = r.bounced_at ? "bad" : r.acked_at ? "ok" : r.read_at ? "warn" : "";
-                    return el("span", { class: "pill " + cls }, r.bot_id + ": " + st);
-                  }),
+                  ...m.receipts.map((r) => renderReceiptPill(r, r.bot_id)),
                 )
-              : el(
-                  "span",
-                  { class: "pill " + (m.bounced_at ? "bad" : m.acked_at ? "ok" : m.read_at ? "warn" : "") },
-                  m.bounced_at ? "bounced" : m.acked_at ? "acked" : m.read_at ? "read" : "unread",
-                ),
+              : renderReceiptPill(m, ""),
           ),
         ),
       ),
@@ -1152,11 +1166,7 @@ export const ADMIN_JS = `(() => {
             ),
           );
         }
-        const rcpts = (m.receipts || []).map((r) => {
-          const st = r.bounced_at ? "bounced" : r.acked_at ? "acked" : r.read_at ? "read" : "unread";
-          const cls = r.bounced_at ? "bad" : r.acked_at ? "ok" : r.read_at ? "warn" : "";
-          return el("span", { class: "pill " + cls }, r.bot_id + ": " + st);
-        });
+        const rcpts = (m.receipts || []).map((r) => renderReceiptPill(r, r.bot_id));
         const actionRow = [];
         if (!isOut && !isSys) {
           if (targetApprovals.length > 0) {
