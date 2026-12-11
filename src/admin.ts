@@ -19,6 +19,12 @@ import { RelayError, type AttachmentData, type AttachmentInput, type MessageMeta
 import { ADMIN_CSS, ADMIN_JS, renderAdminPage, renderLoginPage } from "./ui/admin.ts";
 import { renderLogPage } from "./viewer.ts";
 
+/** Accept both current and legacy X-Requested-With headers on UI cookie mutations. */
+function isUiRequest(req: Request): boolean {
+  const header = req.headers["x-requested-with"];
+  return header === "botcomms-ui" || header === "bot-relay-ui";
+}
+
 export interface AdminRouterDeps {
   config: Config;
   store: RelayStore;
@@ -255,7 +261,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
     const adminOk = (await resolveAdminAuth(req)) !== null;
     if (!viewerOk && !adminOk) {
       store.audit(null, "GET /log", [], "unauthorized");
-      res.set("WWW-Authenticate", 'Basic realm="bot-relay log", charset="UTF-8"');
+      res.set("WWW-Authenticate", 'Basic realm="botcomms log", charset="UTF-8"');
       res.status(401).type("text/plain").send("Unauthorized");
       return;
     }
@@ -283,13 +289,13 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
     const auth = await resolveAdminAuth(req);
     if (!auth) {
       store.audit(null, `${req.method} ${req.path}`, [], "unauthorized");
-      res.set("WWW-Authenticate", 'Bearer realm="bot-relay-admin"');
+      res.set("WWW-Authenticate", 'Bearer realm="botcomms-admin"');
       res.status(401).json({ error: "unauthorized", message: "Admin authentication required" });
       return;
     }
     // Require explicit custom header on browser cookie mutations to block CSRF
     if (auth.viaCookie && req.method !== "GET" && req.method !== "HEAD") {
-      if (req.headers["x-requested-with"] !== "bot-relay-ui") {
+      if (!isUiRequest(req)) {
         res.status(403).json({ error: "csrf_required", message: "Missing X-Requested-With header" });
         return;
       }
@@ -620,7 +626,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
       const regPayload = JSON.stringify({ code: created.code, bot_id: sampleBotId });
       const curlExample = `curl -sS -X POST '${base}/register' \\\n  -H 'Content-Type: application/json' \\\n  -d '${regPayload}'`;
       const botPrompt =
-        `Register yourself with Bot Relay by sending a POST request to ${base}/register ` +
+        `Register yourself with BotComms by sending a POST request to ${base}/register ` +
         `with JSON {"code":"${created.code}","bot_id":"${sampleBotId}"} (optionally include "webhook_url" for push pings). ` +
         `Save the returned bearer token securely, then connect your MCP client to ${base}/mcp ` +
         `and subscribe to ${base}/events for real-time message notifications.`;
@@ -706,7 +712,7 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
         return;
       }
       if (verified.source === "cookie" && req.method !== "GET" && req.method !== "HEAD") {
-        if (req.headers["x-requested-with"] !== "bot-relay-ui") {
+        if (!isUiRequest(req)) {
           res.status(403).json({ error: "csrf_required", message: "Missing X-Requested-With header" });
           return;
         }
@@ -728,12 +734,12 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
     });
     if (!method) {
       store.audit(seatId, `${req.method} ${req.path}`, [], "unauthorized", "admin_auth_required");
-      res.set("WWW-Authenticate", 'Bearer realm="bot-relay-admin"');
+      res.set("WWW-Authenticate", 'Bearer realm="botcomms-admin"');
       res.status(401).json({ error: "unauthorized", message: "Admin authentication required" });
       return;
     }
     if (method === "cookie" && req.method !== "GET" && req.method !== "HEAD") {
-      if (req.headers["x-requested-with"] !== "bot-relay-ui") {
+      if (!isUiRequest(req)) {
         res.status(403).json({ error: "csrf_required", message: "Missing X-Requested-With header" });
         return;
       }

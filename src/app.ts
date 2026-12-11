@@ -235,7 +235,7 @@ export function createBotApp(deps: AppDeps): express.Express {
     const botId = authenticateBot(store.listActiveAuthEntries(), token);
     if (!botId) {
       store.audit(null, `${req.method} ${req.path}`, [], "unauthorized", token ? "invalid_token" : "missing_token");
-      res.set("WWW-Authenticate", 'Bearer realm="bot-relay"');
+      res.set("WWW-Authenticate", 'Bearer realm="botcomms"');
       if (req.path === "/mcp") {
         jsonRpcError(res, 401, -32001, "Unauthorized");
       } else {

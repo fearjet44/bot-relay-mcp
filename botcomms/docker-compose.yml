@@ -1,6 +1,6 @@
 services:
-  relay:
-    image: ghcr.io/fearjet44/bot-relay-mcp:0.2.1
+  botcomms:
+    image: ghcr.io/fearjet44/botcomms:0.3.0
     user: "1000:1000"
     restart: unless-stopped
     environment:

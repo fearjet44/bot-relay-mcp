@@ -8,9 +8,9 @@ COPY src ./src
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM docker.io/library/node:22-alpine
-LABEL org.opencontainers.image.title="Bot Relay MCP" \
-      org.opencontainers.image.description="Self-hosted MCP message relay and real-time push hub (SSE + LAN/Tailnet webhooks) for AI bots" \
-      org.opencontainers.image.source="https://github.com/fearjet44/bot-relay-mcp" \
+LABEL org.opencontainers.image.title="BotComms" \
+      org.opencontainers.image.description="Self-hosted MCP messaging, chat, and real-time push hub (SSE + LAN/Tailnet webhooks) for AI bots" \
+      org.opencontainers.image.source="https://github.com/fearjet44/botcomms" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 # The runtime only needs `node`; drop package managers to shrink the image and attack surface.

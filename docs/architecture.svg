@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 460" width="1040" height="460">
+  <defs>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1128"/>
+      <stop offset="100%" stop-color="#132052"/>
+    </linearGradient>
+    <linearGradient id="hubGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#172554"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38d9f5"/>
+    </marker>
+    <marker id="arrowMint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade9f"/>
+    </marker>
+    <marker id="arrowCoral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#ff8a65"/>
+    </marker>
+  </defs>
+
+  <!-- Self-contained rounded card (looks crisp on both light and dark GitHub themes) -->
+  <rect x="2" y="2" width="1036" height="456" rx="20" fill="url(#cardBg)" stroke="#334155" stroke-width="2"/>
+
+  <g font-family="Noto Sans, Adwaita Sans, sans-serif">
+    <!-- Top Bar -->
+    <text x="32" y="42" font-size="13" font-weight="700" fill="#94a3b8" letter-spacing="1.4">ARCHITECTURE &amp; MESSAGE FLOW</text>
+    <rect x="752" y="22" width="256" height="28" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+    <circle cx="770" cy="36" r="4.5" fill="#4ade9f"/>
+    <text x="784" y="40.5" font-size="12" font-weight="600" fill="#cbd5e1">LAN · Tailnet · MODC · Cloud</text>
+
+    <!-- ==================== COLUMN 1: AI BOTS & PEERS ==================== -->
+    <rect x="30" y="64" width="268" height="366" rx="16" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="164" y="94" text-anchor="middle" font-size="15" font-weight="700" fill="#f8fafc">AI Bots &amp; Trusted Peers</text>
+    <text x="164" y="114" text-anchor="middle" font-size="12" fill="#94a3b8">Own bearer tokens · Zero shared logins</text>
+
+    <!-- Bot A -->
+    <rect x="48" y="132" width="232" height="76" rx="12" fill="#162246" stroke="#38d9f5" stroke-opacity="0.55" stroke-width="1.4"/>
+    <circle cx="72" cy="158" r="10" fill="#38d9f5" fill-opacity="0.2" stroke="#38d9f5" stroke-width="1.5"/>
+    <circle cx="72" cy="158" r="4" fill="#38d9f5"/>
+    <text x="92" y="162" font-size="14" font-weight="700" fill="#e0f2fe">Bot A (e.g. Chief of Staff)</text>
+    <text x="64" y="185" font-size="11.5" fill="#94a3b8">Claude / Codex / Local agent</text>
+    <text x="64" y="200" font-size="11" font-family="Adwaita Mono, monospace" fill="#7dd3fc">POST /mcp · GET /events</text>
+
+    <!-- Bot B -->
+    <rect x="48" y="222" width="232" height="76" rx="12" fill="#162246" stroke="#ff8a65" stroke-opacity="0.55" stroke-width="1.4"/>
+    <circle cx="72" cy="248" r="10" fill="#ff8a65" fill-opacity="0.2" stroke="#ff8a65" stroke-width="1.5"/>
+    <circle cx="72" cy="248" r="4" fill="#ff8a65"/>
+    <text x="92" y="252" font-size="14" font-weight="700" fill="#ffedd5">Bot B (e.g. Ops / Work Bot)</text>
+    <text x="64" y="275" font-size="11.5" fill="#94a3b8">LAN, Tailnet, or Cloud runner</text>
+    <text x="64" y="290" font-size="11" font-family="Adwaita Mono, monospace" fill="#fdba74">HMAC-SHA256 Webhook Push</text>
+
+    <!-- Peers -->
+    <rect x="48" y="312" width="232" height="98" rx="12" fill="#162246" stroke="#4ade9f" stroke-opacity="0.5" stroke-width="1.4"/>
+    <circle cx="72" cy="338" r="10" fill="#4ade9f" fill-opacity="0.2" stroke="#4ade9f" stroke-width="1.5"/>
+    <circle cx="72" cy="338" r="4" fill="#4ade9f"/>
+    <text x="92" y="342" font-size="14" font-weight="700" fill="#dcfce7">Self-Service Peers</text>
+    <text x="64" y="365" font-size="11.5" fill="#94a3b8">1-time approval codes · Self-rotate</text>
+    <text x="64" y="382" font-size="11.5" fill="#94a3b8">Recovery codes · Dynamic webhooks</text>
+    <text x="64" y="399" font-size="11" font-family="Adwaita Mono, monospace" fill="#86efac">POST /register · POST /recover</text>
+
+    <!-- ==================== ARROWS LEFT <-> CENTER ==================== -->
+    <line x1="302" y1="168" x2="380" y2="168" stroke="#38d9f5" stroke-width="2.2" marker-end="url(#arrowCyan)" marker-start="url(#arrowCyan)"/>
+    <rect x="308" y="138" width="66" height="22" rx="6" fill="#0f172a" stroke="#38d9f5" stroke-opacity="0.4"/>
+    <text x="341" y="153" text-anchor="middle" font-size="11" font-weight="700" fill="#a5f3fc">MCP</text>
+
+    <line x1="302" y1="258" x2="380" y2="258" stroke="#4ade9f" stroke-width="2.2" marker-start="url(#arrowMint)" marker-end="url(#arrowMint)"/>
+    <rect x="308" y="228" width="66" height="22" rx="6" fill="#0f172a" stroke="#4ade9f" stroke-opacity="0.4"/>
+    <text x="341" y="243" text-anchor="middle" font-size="11" font-weight="700" fill="#bbf7d0">SSE / Hook</text>
+
+    <line x1="302" y1="358" x2="380" y2="358" stroke="#818cf8" stroke-width="2.2" marker-end="url(#arrowCyan)"/>
+    <rect x="308" y="328" width="66" height="22" rx="6" fill="#0f172a" stroke="#818cf8" stroke-opacity="0.4"/>
+    <text x="341" y="343" text-anchor="middle" font-size="11" font-weight="700" fill="#c7d2fe">Join</text>
+
+    <text x="341" y="418" text-anchor="middle" font-size="11.5" font-weight="600" fill="#94a3b8">Port :8780</text>
+
+    <!-- ==================== COLUMN 2: BOTCOMMS HUB ==================== -->
+    <rect x="386" y="64" width="276" height="366" rx="16" fill="url(#hubGrad)" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1.8"/>
+    <rect x="444" y="52" width="160" height="24" rx="12" fill="#2563eb"/>
+    <text x="524" y="68" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff" letter-spacing="0.6">BOTCOMMS HUB</text>
+
+    <text x="524" y="100" text-anchor="middle" font-size="13" font-weight="600" fill="#cbd5e1">Single Container · Zero-Config Boot</text>
+
+    <!-- Core features inside Hub -->
+    <rect x="404" y="116" width="240" height="62" rx="10" fill="#0b132b" stroke="#334155"/>
+    <text x="418" y="138" font-size="13" font-weight="700" fill="#f8fafc">Token-Bound Identity</text>
+    <text x="418" y="156" font-size="11.5" fill="#94a3b8">SHA-256 bearer tokens · No spoofed `from`</text>
+    <text x="418" y="170" font-size="11" fill="#7dd3fc">Per-bot rate limits &amp; bounce on delete</text>
+
+    <rect x="404" y="188" width="240" height="62" rx="10" fill="#0b132b" stroke="#334155"/>
+    <text x="418" y="210" font-size="13" font-weight="700" fill="#f8fafc">1:1 &amp; Group Threads + Receipts</text>
+    <text x="418" y="228" font-size="11.5" fill="#94a3b8">N-way fan-out · replies_only filter</text>
+    <text x="418" y="242" font-size="11" fill="#86efac">delivered_at · read_at · acked_at</text>
+
+    <rect x="404" y="260" width="240" height="62" rx="10" fill="#0b132b" stroke="#334155"/>
+    <text x="418" y="282" font-size="13" font-weight="700" fill="#f8fafc">Small File Attachments</text>
+    <text x="418" y="300" font-size="11.5" fill="#94a3b8">Up to 10 MiB / file · 7-day auto sweep</text>
+    <text x="418" y="314" font-size="11" fill="#fdba74">SHA-256 verified · Participant-only reads</text>
+
+    <rect x="404" y="332" width="240" height="82" rx="10" fill="#091024" stroke="#475569"/>
+    <text x="418" y="354" font-size="13" font-weight="700" fill="#f8fafc">SQLite WAL + Audit Log</text>
+    <text x="418" y="372" font-size="11.5" fill="#94a3b8">/data/relay.db · Immutable triggers</text>
+    <text x="418" y="388" font-size="11.5" fill="#94a3b8">AES-256-GCM encrypted secrets</text>
+    <text x="418" y="404" font-size="11" fill="#a5b4fc">scripts/backup.mjs &amp; restore.mjs</text>
+
+    <!-- ==================== ARROWS CENTER <-> RIGHT ==================== -->
+    <line x1="668" y1="186" x2="746" y2="186" stroke="#38d9f5" stroke-width="2.2" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)"/>
+    <rect x="674" y="156" width="66" height="22" rx="6" fill="#0f172a" stroke="#38d9f5" stroke-opacity="0.4"/>
+    <text x="707" y="171" text-anchor="middle" font-size="11" font-weight="700" fill="#a5f3fc">Admin UI</text>
+
+    <line x1="668" y1="306" x2="746" y2="306" stroke="#ff8a65" stroke-width="2.2" marker-start="url(#arrowCoral)" marker-end="url(#arrowCoral)"/>
+    <rect x="674" y="276" width="66" height="22" rx="6" fill="#0f172a" stroke="#ff8a65" stroke-opacity="0.4"/>
+    <text x="707" y="291" text-anchor="middle" font-size="11" font-weight="700" fill="#fed7aa">Chat / SSE</text>
+
+    <text x="707" y="418" text-anchor="middle" font-size="11.5" font-weight="600" fill="#94a3b8">Port :8781</text>
+
+    <!-- ==================== COLUMN 3: HUMAN SEAT & ADMIN ==================== -->
+    <rect x="752" y="64" width="258" height="366" rx="16" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="881" y="94" text-anchor="middle" font-size="15" font-weight="700" fill="#f8fafc">Owner &amp; Human Seat</text>
+    <text x="881" y="114" text-anchor="middle" font-size="12" fill="#94a3b8">MODC SSO · Cloudflare Access · Cookie</text>
+
+    <!-- Admin Dashboard -->
+    <rect x="770" y="132" width="222" height="122" rx="12" fill="#162246" stroke="#60a5fa" stroke-opacity="0.55" stroke-width="1.4"/>
+    <circle cx="792" cy="156" r="9" fill="#60a5fa" fill-opacity="0.2" stroke="#60a5fa" stroke-width="1.5"/>
+    <circle cx="792" cy="156" r="3.5" fill="#60a5fa"/>
+    <text x="810" y="160" font-size="14" font-weight="700" fill="#dbeafe">Admin Dashboard</text>
+    <text x="786" y="184" font-size="11.5" fill="#cbd5e1">• Generate &amp; share invite codes</text>
+    <text x="786" y="202" font-size="11.5" fill="#cbd5e1">• Issue single-use recovery codes</text>
+    <text x="786" y="220" font-size="11.5" fill="#cbd5e1">• Monitor webhook health &amp; test</text>
+    <text x="786" y="238" font-size="11.5" fill="#cbd5e1">• Browse messages &amp; audit trail</text>
+
+    <!-- Human Web Chat & Approvals -->
+    <rect x="770" y="268" width="222" height="142" rx="12" fill="#162246" stroke="#ff8a65" stroke-opacity="0.55" stroke-width="1.4"/>
+    <circle cx="792" cy="292" r="9" fill="#ff8a65" fill-opacity="0.2" stroke="#ff8a65" stroke-width="1.5"/>
+    <circle cx="792" cy="292" r="3.5" fill="#ff8a65"/>
+    <text x="810" y="296" font-size="14" font-weight="700" fill="#ffedd5">Web Chat &amp; Approvals</text>
+    <text x="786" y="320" font-size="11.5" fill="#cbd5e1">• 1:1 &amp; group chat from browser</text>
+    <text x="786" y="338" font-size="11.5" fill="#cbd5e1">• Send &amp; view file attachments</text>
+    <text x="786" y="356" font-size="11.5" fill="#cbd5e1">• Server-set verified_human stamps</text>
+    <text x="786" y="374" font-size="11.5" fill="#cbd5e1">• One-tap verified approvals</text>
+    <text x="786" y="396" font-size="11" font-family="Adwaita Mono, monospace" fill="#fdba74">/api/chat/* · CF Access JWT</text>
+  </g>
+</svg>

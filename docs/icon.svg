@@ -1,15 +1,96 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1e3a8a"/>
-      <stop offset="100%" stop-color="#2563eb"/>
+      <stop offset="0%" stop-color="#121d56"/>
+      <stop offset="100%" stop-color="#1e3a9e"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="60%" r="42%">
+      <stop offset="0%" stop-color="#38d9f5" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#1e3a9e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mintBubble" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#86facb"/>
+      <stop offset="100%" stop-color="#4ade9f"/>
+    </linearGradient>
+    <linearGradient id="coralBubble" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff4ef"/>
+      <stop offset="100%" stop-color="#ffd9cc"/>
+    </linearGradient>
+    <linearGradient id="cyanHead" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#60e6fc"/>
+      <stop offset="100%" stop-color="#12a8d4"/>
+    </linearGradient>
+    <linearGradient id="coralHead" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff9975"/>
+      <stop offset="100%" stop-color="#eb5e34"/>
+    </linearGradient>
+    <linearGradient id="visor" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e2948"/>
+      <stop offset="100%" stop-color="#0b1126"/>
     </linearGradient>
   </defs>
-  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
-  <circle cx="76" cy="128" r="26" fill="#ffffff"/>
-  <circle cx="180" cy="128" r="26" fill="#ffffff"/>
-  <path d="M104 114h48m0 0-14-14m14 14-14 14" fill="none" stroke="#93c5fd" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M152 142h-48m0 0 14-14m-14 14 14 14" fill="none" stroke="#bfdbfe" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="76" cy="128" r="9" fill="#2563eb"/>
-  <circle cx="180" cy="128" r="9" fill="#2563eb"/>
+
+  <!-- Rounded app icon backdrop -->
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="112" fill="url(#glow)"/>
+
+  <!-- Ground shadows beneath the two bots -->
+  <ellipse cx="136" cy="434" rx="68" ry="11" fill="#080e2c" opacity="0.55"/>
+  <ellipse cx="376" cy="434" rx="68" ry="11" fill="#080e2c" opacity="0.55"/>
+
+  <!-- Left mint speech bubble -->
+  <path d="M170 72 H254 A30 30 0 0 1 284 102 V140 A30 30 0 0 1 254 170 H206 L170 194 L178 170 H170 A30 30 0 0 1 140 140 V102 A30 30 0 0 1 170 72 Z"
+        fill="url(#mintBubble)" stroke="#24b37d" stroke-width="5" stroke-linejoin="round"/>
+
+  <!-- Right warm peach-coral speech bubble -->
+  <path d="M258 102 H342 A30 30 0 0 1 372 132 V170 A30 30 0 0 1 342 200 H334 L342 224 L306 200 H258 A30 30 0 0 1 228 170 V132 A30 30 0 0 1 258 102 Z"
+        fill="url(#coralBubble)" stroke="#ff7a5c" stroke-width="5" stroke-linejoin="round"/>
+
+  <!-- Center Wi-Fi / signal arcs -->
+  <g fill="none" stroke="#7df9ff" stroke-linecap="round">
+    <path d="M220 246 A50 50 0 0 1 292 246" stroke-width="8" opacity="0.82"/>
+    <path d="M231 261 A35 35 0 0 1 281 261" stroke-width="8" opacity="0.92"/>
+    <path d="M242 276 A20 20 0 0 1 270 276" stroke-width="8"/>
+  </g>
+  <circle cx="256" cy="294" r="7" fill="#7df9ff"/>
+
+  <!-- Left Cyan Cat-Eared Bot -->
+  <g transform="translate(136, 338) scale(0.9) translate(-144, -338)">
+    <!-- Ears -->
+    <path d="M62 292 L58 248 Q62 238 74 244 L104 264 Z" fill="#2cc2e8" stroke="#199cc4" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M226 292 L230 248 Q226 238 214 244 L184 264 Z" fill="#2cc2e8" stroke="#199cc4" stroke-width="3" stroke-linejoin="round"/>
+    <!-- Side headphones -->
+    <rect x="34" y="314" width="24" height="58" rx="12" fill="#27bee6" stroke="#1496bd" stroke-width="3"/>
+    <rect x="230" y="314" width="24" height="58" rx="12" fill="#27bee6" stroke="#1496bd" stroke-width="3"/>
+    <!-- Head -->
+    <rect x="46" y="256" width="196" height="162" rx="74" fill="url(#cyanHead)"/>
+    <!-- Top highlight -->
+    <path d="M84 274 Q144 262 204 274" fill="none" stroke="#b6f5ff" stroke-width="5" stroke-linecap="round" opacity="0.65"/>
+    <!-- Dark visor -->
+    <rect x="66" y="294" width="156" height="106" rx="44" fill="url(#visor)" stroke="#7cecff" stroke-width="3" stroke-opacity="0.45"/>
+    <!-- Happy mint eyes and smile -->
+    <path d="M98 344 Q112 325 126 344" fill="none" stroke="#68ffbe" stroke-width="10" stroke-linecap="round"/>
+    <path d="M162 344 Q176 325 190 344" fill="none" stroke="#68ffbe" stroke-width="10" stroke-linecap="round"/>
+    <path d="M128 364 Q144 384 160 364 Z" fill="#68ffbe"/>
+  </g>
+
+  <!-- Right Coral Antenna Bot -->
+  <g transform="translate(376, 338) scale(0.9) translate(-368, -338)">
+    <!-- Antenna -->
+    <line x1="368" y1="258" x2="386" y2="218" stroke="#ff7a52" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="389" cy="212" r="11" fill="#ffa37d"/>
+    <!-- Side headphones -->
+    <rect x="258" y="314" width="24" height="58" rx="12" fill="#f3714a" stroke="#d44d28" stroke-width="3"/>
+    <rect x="454" y="314" width="24" height="58" rx="12" fill="#f3714a" stroke="#d44d28" stroke-width="3"/>
+    <!-- Head -->
+    <rect x="270" y="256" width="196" height="162" rx="74" fill="url(#coralHead)"/>
+    <!-- Top highlight -->
+    <path d="M308 274 Q368 262 428 274" fill="none" stroke="#ffd4c2" stroke-width="5" stroke-linecap="round" opacity="0.65"/>
+    <!-- Dark visor -->
+    <rect x="290" y="294" width="156" height="106" rx="44" fill="url(#visor)" stroke="#ffb59c" stroke-width="3" stroke-opacity="0.45"/>
+    <!-- Happy cyan eyes and smile -->
+    <path d="M322 344 Q336 325 350 344" fill="none" stroke="#6bf0ff" stroke-width="10" stroke-linecap="round"/>
+    <path d="M386 344 Q400 325 414 344" fill="none" stroke="#6bf0ff" stroke-width="10" stroke-linecap="round"/>
+    <path d="M352 364 Q368 384 384 364 Z" fill="#6bf0ff"/>
+  </g>
 </svg>

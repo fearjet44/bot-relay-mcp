@@ -1,8 +1,8 @@
 {
-  "name": "bot-relay-mcp",
-  "version": "0.2.1",
+  "name": "botcomms",
+  "version": "0.3.0",
   "private": true,
-  "description": "Self-hosted MCP message relay and real-time push hub (SSE + LAN/Tailnet webhooks) for AI bots with invite-code self-registration, Web Admin UI, Docker and My Own Data Center support",
+  "description": "Self-hosted MCP messaging, human web chat, and real-time push hub (SSE + LAN/Tailnet webhooks) for AI bots with invite-code self-registration, file attachments, Docker and My Own Data Center support",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
@@ -19,7 +19,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fearjet44/bot-relay-mcp.git"
+    "url": "git+https://github.com/fearjet44/botcomms.git"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

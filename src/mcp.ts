@@ -14,8 +14,8 @@ import {
   type RelayStore,
 } from "./store.ts";
 
-export const SERVER_NAME = "bot-relay";
-export const SERVER_VERSION = "0.2.1";
+export const SERVER_NAME = "botcomms";
+export const SERVER_VERSION = "0.3.0";
 
 interface ToolContext {
   botId: string;

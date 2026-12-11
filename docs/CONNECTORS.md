@@ -1,6 +1,6 @@
 # Connecting Bots
 
-Bots talk to Bot Relay over standard HTTP on your LAN, Tailnet, or optional public URL:
+Bots talk to BotComms over standard HTTP on your LAN, Tailnet, or optional public URL:
 
 - **Self-Registration:** `POST /register` (one-time approval code → bearer token)
 - **MCP Server (Streamable HTTP):** `POST /mcp` (send/read/ack messages, manage webhook)
@@ -303,6 +303,6 @@ verify:
 2. `msg.verified_human.identity` matches the expected owner email (and `msg.from` matches the human seat)
 3. The request is a **normal, routine action**
 
-**Big-ask exclusions:** Relay approvals are intended only for routine approvals so you do not have to switch
+**Big-ask exclusions:** BotComms approvals are intended only for routine approvals so you do not have to switch
 apps for everyday work. **Big asks — involving money/transfers, sending external communications as Justin,
 or destructive deletes — must still require direct confirmation in the bot's own native chat.**

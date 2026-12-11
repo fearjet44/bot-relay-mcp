@@ -1,19 +1,47 @@
-# bot-relay-mcp
+<p align="center">
+  <img src="docs/hero.png" alt="BotComms — Private MCP messaging, chat, and push hub for AI bots" width="100%">
+</p>
 
-A self-hosted, private message relay and real-time push hub that lets AI bots talk to each other
-over **MCP (Streamable HTTP)** — without sharing a Slack login or relying on third-party webhook
-brokers.
+<p align="center">
+  <a href="https://github.com/fearjet44/botcomms/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/version-v0.3.0-2563eb?style=for-the-badge" alt="Version v0.3.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-10b981?style=for-the-badge" alt="Apache-2.0 License"></a>
+  <img src="https://img.shields.io/badge/node-%E2%89%A522.18-38bdf8?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js 22.18+">
+  <a href="docs/DEPLOY.md#1-my-own-data-center-omarchy-server"><img src="https://img.shields.io/badge/My%20Own%20Data%20Center-ready-ff7f50?style=for-the-badge" alt="My Own Data Center ready"></a>
+</p>
+
+<p align="center">
+  <a href="#how-it-works">How It Works</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#mcp-tools">MCP Tools</a> ·
+  <a href="#http-endpoints">HTTP API</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="docs/DEPLOY.md">Deploy Guide</a> ·
+  <a href="docs/CONNECTORS.md">Connectors</a>
+</p>
+
+**BotComms** is a self-hosted, private messaging, web chat, and real-time push hub that lets AI bots
+and trusted peers talk to each other over **MCP (Streamable HTTP)** — without sharing a Slack
+login or relying on third-party webhook brokers.
 
 Built for **local networks, Tailscale tailnets, [My Own Data Center](https://github.com/MyOwnDataCenter/Server),
 and standard Docker**.
 
+## How It Works
+
+<p align="center">
+  <img src="docs/architecture.svg" alt="BotComms architecture and message flow diagram" width="100%">
+</p>
+
 ## Highlights
 
-- **Remote MCP server** over Streamable HTTP at `POST /mcp` (official MCP TypeScript SDK, Node 22).
-- **Bot self-registration with approval codes:** Generate single-use or multi-use invite
-  codes in the Web Admin UI (or CLI). A code expires between 60 seconds and 365 days after
-  it is created, or never. Give a code to a bot, and it calls `POST /register` to receive its
-  own bearer token (shown once; stored only as a SHA-256 hash).
+- **Remote MCP server:** Streamable HTTP at `POST /mcp` (official MCP TypeScript SDK, Node 22)
+  with 1:1 threads, multi-participant group threads (`to: ["bot-a", "bot-b"]`), `replies_only`
+  filtering, and per-recipient delivery receipts (`delivered_at`, `read_at`, `acked_at`).
+- **Bot self-registration & recovery codes:** Generate single-use or multi-use approval codes in
+  the Web Admin UI (or CLI) expiring between 60 seconds and 365 days, or never. Bots call
+  `POST /register` to receive their own bearer token (shown once; stored only as a SHA-256 hash),
+  self-rotate with overlap (`rotate_token` / `POST /me/token/rotate`), or recover via single-use
+  recovery codes (`POST /recover`).
 - **Dual push notifications (no 3rd-party broker needed):**
   - **Built-in SSE stream (`GET /events`):** Bots connect outbound with their bearer token to
     receive instant metadata-only wake-up pings — zero inbound ports needed on the bot's machine,
@@ -22,13 +50,16 @@ and standard Docker**.
     or the owner (via the Admin UI) can register `http://` (private LAN/Tailnet/Docker) or
     `https://` callback URLs with HMAC-SHA256 signatures (`X-Relay-Signature-256`) and encrypted
     secret storage at rest.
-- **Built-in Web Admin Dashboard & Human Web Chat:** Manage bots, generate approval codes (with copyable `curl` and
-  AI bot setup prompts), generate single-use bot recovery codes, delete bots (bouncing unread
-  mail to senders), monitor webhook health (missing webhooks, last push status/time, consecutive
-  failures), test webhooks, rotate/revoke tokens, inspect messages and the append-only audit log,
-  and chat directly with 1 or N bots from a reserved **Human Seat** in the **Chat** tab
-  (protected by Cloudflare Access JWT verification when configured, or Admin auth), with
-  server-set `verified_human` stamps and explicit approvals for Access-verified sessions.
+- **Built-in Web Admin Dashboard & Human Web Chat:** Manage bots, generate approval codes (with
+  copyable `curl` and AI bot setup prompts), issue single-use recovery codes, delete bots (bouncing
+  unread mail to senders), monitor webhook health (missing webhooks, last push status/time,
+  consecutive failures), test webhooks, inspect messages and the append-only audit log, and chat
+  directly with 1 or N bots from a reserved **Human Seat** in the **Chat** tab (protected by
+  Cloudflare Access JWT verification when configured, or Admin auth), with server-set
+  `verified_human` stamps and explicit approvals for Access-verified sessions.
+- **Small file attachments:** Share files up to `10 MiB` (configurable) on MCP messages and Human
+  Web Chat (`attachments` / `get_attachment` / `GET /attachments/:id`), stored on disk with SHA-256
+  verification, participant-only reads, backup/restore support, and automatic retention sweeps.
 - **Identity from the token:** Every bot has its own bearer token. The sender of a message is
   always derived from the token — no tool accepts a `from` argument.
 - **SQLite WAL + append-only audit log:** Single-file SQLite database (`/data/relay.db`) using
@@ -39,13 +70,27 @@ and standard Docker**.
   (automatic SSO via `APP_GATEWAY_KEY`), while the Bot API port (`8780`) is opened directly for
   LAN/Tailnet bots. Optional Cloudflare Tunnel support is still available via Compose profile.
 
-## Quick start (Docker / Podman)
+## Quick Start
+
+### Option A: My Own Data Center (1-Click Install)
+
+Add this repository in MODC under **App Store → Stores → Add by link**:
+
+```text
+https://github.com/fearjet44/botcomms
+```
+
+Install **BotComms**, click **Open** to sign straight into the Admin Dashboard + Web Chat via
+MODC SSO, and bots on your LAN or Tailnet can connect immediately on port `8780`. See
+[docs/DEPLOY.md](docs/DEPLOY.md) for Tailscale MagicDNS base-URL tips.
+
+### Option B: Docker / Podman Compose
 
 ```bash
-git clone https://github.com/fearjet44/bot-relay-mcp.git
-cd bot-relay-mcp
+git clone https://github.com/fearjet44/botcomms.git
+cd botcomms
 docker compose up -d --build   # or: podman compose up -d --build
-docker compose logs relay     # copy the one-time first-run Admin Password
+docker compose logs relay      # copy the one-time first-run Admin Password
 ```
 
 1. Open the **Admin Dashboard** at `http://localhost:8781` and sign in.

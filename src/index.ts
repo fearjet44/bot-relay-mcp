@@ -88,7 +88,7 @@ function main(): void {
         ? "unified"
         : "off";
     console.log(
-      `bot-relay listening on ${config.host}:${config.port} ` +
+      `botcomms listening on ${config.host}:${config.port} ` +
         `(db=${config.dbPath}, bots=${activeBots.join(",") || "none"}, ` +
         `env_bots=${botIds(config).length}, ` +
         `admin=${adminDesc}, ` +
@@ -104,7 +104,7 @@ function main(): void {
     const adminServer = adminApp.listen(config.adminPort, config.adminHost, () => {
       const seat = store.getHumanSeat();
       console.log(
-        `bot-relay admin listening on ${config.adminHost}:${config.adminPort} ` +
+        `botcomms admin listening on ${config.adminHost}:${config.adminPort} ` +
           `(gateway=${config.adminGatewayKey ? "on" : "off"}, password=${config.adminTokenHash || fallbackAdminTokenHash ? "on" : "off"}, ` +
           `cf_access=${config.cfAccess ? "on" : "off"}, human=${seat ? seat.id : "off"})`,
       );

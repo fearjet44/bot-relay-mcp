@@ -78,7 +78,7 @@ export function renderLogPage(opts: {
 <head>
 <meta charset="utf-8">
 <meta name="robots" content="noindex">
-<title>bot-relay log${opts.hostname ? ` — ${escapeHtml(opts.hostname)}` : ""}</title>
+<title>BotComms log${opts.hostname ? ` — ${escapeHtml(opts.hostname)}` : ""}</title>
 <style>
 body { font: 14px/1.4 system-ui, sans-serif; margin: 1.5rem; color: #222; }
 table { border-collapse: collapse; width: 100%; margin-bottom: 2rem; }
@@ -90,7 +90,7 @@ code { font-size: 12px; }
 </style>
 </head>
 <body>
-<h1>bot-relay log</h1>
+<h1>BotComms log</h1>
 <p>Read-only view. Generated <code>${escapeHtml(opts.generatedAt)}</code>.</p>
 <h2>Recent messages (${opts.messages.length})</h2>
 <table>

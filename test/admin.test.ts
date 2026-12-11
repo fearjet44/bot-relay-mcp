@@ -74,7 +74,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
 
       const uiPage = await fetch(`${s.adminUrl}/`, { headers: { Cookie: cookie! } });
       assert.equal(uiPage.status, 200);
-      assert.match(await uiPage.text(), /Bot Relay/);
+      assert.match(await uiPage.text(), /BotComms/);
 
       // Cookie POST without X-Requested-With is blocked (CSRF)
       const csrfBlocked = await fetch(`${s.adminUrl}/api/admin/invites`, {
@@ -87,7 +87,7 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
       // Cookie POST with X-Requested-With succeeds
       const invRes = await fetch(`${s.adminUrl}/api/admin/invites`, {
         method: "POST",
-        headers: { Cookie: cookie!, "Content-Type": "application/json", "X-Requested-With": "bot-relay-ui" },
+        headers: { Cookie: cookie!, "Content-Type": "application/json", "X-Requested-With": "botcomms-ui" },
         body: JSON.stringify({ bot_id: "new-lan-bot", label: "LAN test" }),
       });
       assert.equal(invRes.status, 201);
@@ -716,9 +716,9 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
 
   it("keeps MODC manifest versions and PUBLIC_URL interpolation aligned with package.json", () => {
     const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
-    const modcCompose = readFileSync("bot-relay-mcp/docker-compose.yml", "utf8");
-    const modcApp = readFileSync("bot-relay-mcp/omarchy-app.yml", "utf8");
-    assert.ok(modcCompose.includes(`image: ghcr.io/fearjet44/bot-relay-mcp:${pkg.version}`));
+    const modcCompose = readFileSync("botcomms/docker-compose.yml", "utf8");
+    const modcApp = readFileSync("botcomms/omarchy-app.yml", "utf8");
+    assert.ok(modcCompose.includes(`image: ghcr.io/fearjet44/botcomms:${pkg.version}`));
     assert.ok(modcCompose.includes("PUBLIC_URL: ${PUBLIC_URL:-http://${SERVER_IP:-localhost}:8780}"));
     assert.ok(modcApp.includes(`version: "${pkg.version}"`));
   });

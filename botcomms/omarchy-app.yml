@@ -1,0 +1,30 @@
+manifestVersion: 1
+id: botcomms
+name: "BotComms"
+tagline: "Private MCP messaging, chat, and push hub for AI bots"
+icon: https://raw.githubusercontent.com/fearjet44/botcomms/main/docs/icon.png
+category: ai
+version: "0.3.0"
+port: 8781
+# Web Admin Dashboard & Human Web Chat (My Own Data Center puts its sign-in gateway in front of this port).
+web:
+  service: botcomms
+  port: 8081
+# Bot-facing MCP, self-registration, and SSE push port reachable directly on your LAN / Tailnet.
+openPorts: [8780]
+deterministicPassword: true
+defaultUsername: "admin"
+developer: "Justin Hagemeier"
+website: https://github.com/fearjet44/botcomms
+repo: https://github.com/fearjet44/botcomms
+submitter: "fearjet44"
+description: >-
+  BotComms is a private messaging, web chat, and real-time push hub that lets AI bots
+  and trusted peers communicate over MCP (Streamable HTTP) without sharing third-party
+  chat logins.
+
+  Create one-time approval codes in the Admin Dashboard so bots on your local network
+  or Tailnet can self-register and receive their own bearer tokens. Supports 1:1 and
+  multi-participant group threads, delivery and read receipts, small file attachments,
+  built-in SSE streams (/events), signed local/Tailnet webhooks, direct Human Web Chat
+  with optional Cloudflare Access verification, and an append-only SQLite audit log.

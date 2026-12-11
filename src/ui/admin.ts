@@ -245,7 +245,7 @@ export const ADMIN_JS = `(() => {
   }
 
   async function api(path, opts = {}) {
-    const headers = Object.assign({ "X-Requested-With": "bot-relay-ui" }, opts.headers || {});
+    const headers = Object.assign({ "X-Requested-With": "botcomms-ui" }, opts.headers || {});
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(path, Object.assign({}, opts, { headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined }));
     if (res.status === 401) {
@@ -861,7 +861,7 @@ export const ADMIN_JS = `(() => {
   }
 
   async function chatApi(path, opts = {}) {
-    const headers = Object.assign({ "X-Requested-With": "bot-relay-ui" }, opts.headers || {});
+    const headers = Object.assign({ "X-Requested-With": "botcomms-ui" }, opts.headers || {});
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(path, Object.assign({}, opts, { headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined }));
     const data = await res.json().catch(() => ({}));
@@ -1094,7 +1094,7 @@ export const ADMIN_JS = `(() => {
         },
       },
       el("p", { class: "muted" }, "Send a server-stamped verified human approval linked to message " + msg.message_id + " from " + msg.from + "."),
-      el("div", { class: "warn-box" }, "Bot Relay approvals are intended for normal requests only. Big asks (money, sending as you, deletes) should still be confirmed in the bot's own chat."),
+      el("div", { class: "warn-box" }, "BotComms approvals are intended for normal requests only. Big asks (money, sending as you, deletes) should still be confirmed in the bot's own chat."),
       el("div", { class: "field", style: "margin-bottom:0.75rem" }, el("label", null, "Request ID (optional)"), reqInput),
       el("div", { class: "field", style: "margin-bottom:0.75rem" }, el("label", null, "Approval Note (optional)"), noteInput),
       errEl,
@@ -1464,7 +1464,7 @@ export const ADMIN_JS = `(() => {
   });
   $("refresh-btn").addEventListener("click", () => refresh().then(() => toast("Refreshed")).catch((e) => toast(e.message)));
   $("logout-btn").addEventListener("click", async () => {
-    await fetch("/logout", { method: "POST", headers: { "X-Requested-With": "bot-relay-ui" } });
+    await fetch("/logout", { method: "POST", headers: { "X-Requested-With": "botcomms-ui" } });
     window.location.href = "/login";
   });
 
@@ -1483,8 +1483,14 @@ export const ADMIN_JS = `(() => {
 })();
 `;
 
+const FAVICON_DATA_URI =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#16276e"/><rect x="19" y="10" width="20" height="14" rx="6" fill="#4ade9f"/><rect x="27" y="15" width="20" height="14" rx="6" fill="#ffd9cc"/><rect x="7" y="32" width="23" height="20" rx="9" fill="#38d9f5"/><rect x="10" y="36" width="17" height="12" rx="5" fill="#0b1126"/><rect x="34" y="32" width="23" height="20" rx="9" fill="#ff7f50"/><rect x="37" y="36" width="17" height="12" rx="5" fill="#0b1126"/></svg>',
+  );
+
 export function renderAdminPage(titleSuffix?: string): string {
-  const title = titleSuffix ? `Bot Relay — ${escapeHtml(titleSuffix)}` : "Bot Relay";
+  const title = titleSuffix ? `BotComms — ${escapeHtml(titleSuffix)}` : "BotComms";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1492,13 +1498,14 @@ export function renderAdminPage(titleSuffix?: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>${title}</title>
+<link rel="icon" type="image/svg+xml" href="${FAVICON_DATA_URI}">
 <link rel="stylesheet" href="/assets/admin.css">
 </head>
 <body>
 <div class="container">
   <header class="topbar">
     <div class="brand">
-      <h1>Bot Relay</h1>
+      <h1>BotComms</h1>
       <span id="version-badge" class="version">v2</span>
     </div>
     <div class="actions">
@@ -1669,13 +1676,14 @@ export function renderLoginPage(error?: string): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Sign in — Bot Relay</title>
+<title>Sign in — BotComms</title>
+<link rel="icon" type="image/svg+xml" href="${FAVICON_DATA_URI}">
 <link rel="stylesheet" href="/assets/admin.css">
 </head>
 <body>
 <div class="container">
   <div class="card login-box">
-    <h1 style="margin-top:0;font-size:1.3rem">Bot Relay Admin</h1>
+    <h1 style="margin-top:0;font-size:1.3rem">BotComms Admin</h1>
     <p class="muted">Enter your admin password or token to manage bots, invite codes, and webhooks.</p>
     ${error ? `<div class="err">${escapeHtml(error)}</div>` : ""}
     <form method="POST" action="/login">

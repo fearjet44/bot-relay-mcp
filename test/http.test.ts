@@ -49,7 +49,7 @@ describe("HTTP surface", () => {
     const res = await rpc(s.baseUrl, bearer("chief-of-staff"), INIT);
     assert.equal(res.status, 200);
     const body = (await res.json()) as { result: { serverInfo: { name: string } } };
-    assert.equal(body.result.serverInfo.name, "bot-relay");
+    assert.equal(body.result.serverInfo.name, "botcomms");
   });
 
   it("POST /mcp accepts X-Relay-Token even when Authorization carries something else", async () => {
