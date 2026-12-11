@@ -722,4 +722,29 @@ describe("Admin API, Web UI, MODC gateway auth, and split-port isolation", () =>
     assert.ok(modcCompose.includes("PUBLIC_URL: ${PUBLIC_URL:-http://${SERVER_IP:-localhost}:8780}"));
     assert.ok(modcApp.includes(`version: "${pkg.version}"`));
   });
+
+  it("serves syntactically valid /assets/admin.js and renders the live version badge", async () => {
+    const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
+    const gatewayKey = "gw-admin-js-syntax";
+    const s = await startSplitServer({
+      ADMIN_TOKEN_SHA256: sha256(ADMIN_TOKEN).toString("hex"),
+      ADMIN_GATEWAY_KEY: gatewayKey,
+    });
+    try {
+      const jsRes = await fetch(`${s.adminUrl}/assets/admin.js`);
+      assert.equal(jsRes.status, 200);
+      const jsText = await jsRes.text();
+      assert.doesNotThrow(() => new Function(jsText));
+
+      const uiRes = await fetch(`${s.adminUrl}/`, {
+        headers: { "x-omarchy-gateway": gatewayKey },
+      });
+      assert.equal(uiRes.status, 200);
+      const html = await uiRes.text();
+      assert.ok(html.includes(`>v${pkg.version}<`));
+      assert.ok(!html.includes(">v2<"));
+    } finally {
+      await s.close();
+    }
+  });
 });

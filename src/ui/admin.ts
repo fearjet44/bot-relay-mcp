@@ -1,3 +1,4 @@
+import { SERVER_VERSION } from "../mcp.ts";
 import { escapeHtml } from "../viewer.ts";
 
 export const ADMIN_CSS = `:root {
@@ -503,9 +504,9 @@ export const ADMIN_JS = `(() => {
       el(
         "div",
         { class: "warn-box" },
-        "Historical threads, messages, and append-only audit entries are preserved. If you re-register \"" +
+        'Historical threads, messages, and append-only audit entries are preserved. If you re-register "' +
           bot.id +
-          "\" later, the new bot will inherit visibility into that old history.",
+          '" later, the new bot will inherit visibility into that old history.',
       ),
       errEl,
       el(
@@ -1506,7 +1507,7 @@ export function renderAdminPage(titleSuffix?: string): string {
   <header class="topbar">
     <div class="brand">
       <h1>BotComms</h1>
-      <span id="version-badge" class="version">v2</span>
+      <span id="version-badge" class="version">v${escapeHtml(SERVER_VERSION)}</span>
     </div>
     <div class="actions">
       <button id="add-bot-btn" class="primary" type="button">+ Add Bot</button>

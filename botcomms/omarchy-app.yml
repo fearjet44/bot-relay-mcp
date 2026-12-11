@@ -4,7 +4,7 @@ name: "BotComms"
 tagline: "Private MCP messaging, chat, and push hub for AI bots"
 icon: https://raw.githubusercontent.com/fearjet44/botcomms/main/docs/icon.png
 category: ai
-version: "0.3.0"
+version: "0.3.1"
 port: 8781
 # Web Admin Dashboard & Human Web Chat (My Own Data Center puts its sign-in gateway in front of this port).
 web:

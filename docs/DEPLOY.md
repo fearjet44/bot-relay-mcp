@@ -24,12 +24,12 @@ The server project is [My Own Data Center](https://github.com/MyOwnDataCenter/Se
 
 The catalog My Own Data Center ships with is [MyOwnDataCenter/app-store](https://github.com/MyOwnDataCenter/app-store). New apps are submitted to the community store, [MyOwnDataCenter/Modc-app-store](https://github.com/MyOwnDataCenter/Modc-app-store). `https://github.com/TouchWorkStation/Modc-app-store` redirects there. Do not open a submission against the built-in catalog.
 
-Submit only after the `0.3.0` image is published and the GHCR package is public:
+Submit only after the `0.3.1` image is published and the GHCR package is public:
 
-- image `ghcr.io/fearjet44/botcomms:0.3.0`
+- image `ghcr.io/fearjet44/botcomms:0.3.1`
 - icon `https://raw.githubusercontent.com/fearjet44/botcomms/main/docs/icon.png`
 
-1. Merge/push `main` and tag `git tag v0.3.0 && git push origin v0.3.0` so `.github/workflows/release.yml` pushes the multi-arch image.
+1. Merge/push `main` and tag `git tag v0.3.1 && git push origin v0.3.1` so `.github/workflows/release.yml` pushes the multi-arch image.
 2. Set the `botcomms` package on GitHub Packages (`ghcr.io/fearjet44/botcomms`) to **Public**.
 3. Add `https://github.com/fearjet44/botcomms` directly in MODC under **App Store → Stores → Add by link**, or submit `botcomms/omarchy-app.yml` and `botcomms/docker-compose.yml` to [Modc-app-store](https://github.com/MyOwnDataCenter/Modc-app-store).
 

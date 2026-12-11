@@ -1,6 +1,6 @@
 services:
   botcomms:
-    image: ghcr.io/fearjet44/botcomms:0.3.0
+    image: ghcr.io/fearjet44/botcomms:0.3.1
     user: "1000:1000"
     restart: unless-stopped
     environment:

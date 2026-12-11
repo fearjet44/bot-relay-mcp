@@ -1,6 +1,6 @@
 {
   "name": "botcomms",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Self-hosted MCP messaging, human web chat, and real-time push hub (SSE + LAN/Tailnet webhooks) for AI bots with invite-code self-registration, file attachments, Docker and My Own Data Center support",
   "type": "module",

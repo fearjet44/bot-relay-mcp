@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/fearjet44/botcomms/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/version-v0.3.0-2563eb?style=for-the-badge" alt="Version v0.3.0"></a>
+  <a href="https://github.com/fearjet44/botcomms/releases/tag/v0.3.1"><img src="https://img.shields.io/badge/version-v0.3.1-2563eb?style=for-the-badge" alt="Version v0.3.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-10b981?style=for-the-badge" alt="Apache-2.0 License"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A522.18-38bdf8?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js 22.18+">
   <a href="docs/DEPLOY.md#1-my-own-data-center-omarchy-server"><img src="https://img.shields.io/badge/My%20Own%20Data%20Center-ready-ff7f50?style=for-the-badge" alt="My Own Data Center ready"></a>
